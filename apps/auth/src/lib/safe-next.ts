@@ -3,6 +3,9 @@ export function safeNextPath(value: string | null): string | null {
   if (!value || !value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) {
     return null;
   }
-  if (/[\x00-\x1f\\]/.test(value)) return null;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 31 || value[i] === "\\") return null;
+  }
   return value;
 }
