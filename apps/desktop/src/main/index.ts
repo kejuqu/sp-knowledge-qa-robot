@@ -1,9 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, net, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, session, shell } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveDesktopConfig, resolveDesktopMode, type DesktopConfig } from "./config";
 import { extractDeepLinkFromArgv, parseDeepLink } from "./deeplink";
 import { isAllowedAppUrl, isExternalBrowserUrl } from "./navigation";
+import { resolveSessionProxy } from "./proxy";
 import { checkSession } from "./session";
 import { createNavigationGuard, resolveInitialRoute } from "./auth-gate";
 
@@ -153,6 +154,7 @@ async function startApp() {
   const mode = resolveDesktopMode(process.env, process.argv);
   loadLocalEnvFiles(mode);
   desktopConfig = resolveDesktopConfig({ ...process.env, DESKTOP_MODE: mode });
+  await session.defaultSession.setProxy(resolveSessionProxy(mode));
 
   if (app.isPackaged) {
     app.setAsDefaultProtocolClient(PROTOCOL_SCHEME);

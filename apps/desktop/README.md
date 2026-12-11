@@ -39,6 +39,7 @@ open "kqa://chat"
 
 - 默认开启 `contextIsolation`、`sandbox`，关闭 `nodeIntegration`；Preload 仅暴露只读的 `window.desktop`（`platform`、`getInfo`、`onDeepLink`）。
 - 窗口内仅允许跳转 `WEB_APP_URL` 与 `AUTH_APP_URL` 同源地址；外部 `http(s)` 链接一律交由系统默认浏览器打开。
+- 本地模式下通过 PAC 脚本让 `*.lvh.me`、`localhost`、`127.0.0.1` 直连，避免 macOS/Windows 系统代理将本地请求转发为 502；线上模式保持系统代理设置不变。
 - 进入功能区前通过 `GET /api/auth/session` 校验登录态；未登录统一跳转 `/signin?next=<path>`。
 
 ## 打包
