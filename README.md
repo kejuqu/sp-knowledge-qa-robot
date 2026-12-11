@@ -58,6 +58,20 @@ pnpm dev
 
 应用登录页面统一使用 `*.lvh.me`，配合 `COOKIE_DOMAIN=.lvh.me` 共享登录 Cookie。不要在 `localhost` 和 `lvh.me` 之间混用登录地址。
 
+### 桌面端（Electron）
+
+`apps/desktop` 提供加载现有 Web 应用的 Electron 桌面端，支持 `kqa://` Deep Link，并在进入功能区前校验登录态：
+
+```bash
+# 本地模式：加载 http://app.lvh.me:3100（需先运行 pnpm dev）
+pnpm --filter @kqa/desktop dev
+
+# 线上模式：读取根目录 .env.production 中的 WEB_APP_URL
+pnpm --filter @kqa/desktop dev:online
+```
+
+更多协议格式、安全边界与打包说明见 [apps/desktop/README.md](apps/desktop/README.md)。
+
 ### 必填配置
 
 | 变量                           | 用途                                                                             |
@@ -294,6 +308,7 @@ pnpm ingest:pending
 ```text
 apps/auth/          注册、登录、邀请确认、密码设置（端口 3001）
 apps/web/           问答、文档、团队、权限、模型设置（端口 3100）
+apps/desktop/       Electron 桌面客户端外壳（支持 kqa:// Deep Link 与登录门禁）
 packages/db/        Supabase JS 客户端、数据映射和应用类型
 packages/auth/      Supabase SSR 会话、权限规则、本地 SMTP 发信
 packages/ai/        文档解析、切分、Embedding 和 pgvector 召回
