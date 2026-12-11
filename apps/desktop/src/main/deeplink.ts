@@ -29,6 +29,13 @@ export function isSafeRelativePath(value: string | null): value is string {
   return !value.includes("\\") && !hasControlChars(value);
 }
 
+const PROTOCOL_SCHEME = "kqa";
+
+/** Extract a kqa:// URL from cold-start or second-instance argv (Windows/Linux). */
+export function extractDeepLinkFromArgv(argv: readonly string[]): string | undefined {
+  return argv.find((arg) => arg.startsWith(`${PROTOCOL_SCHEME}://`));
+}
+
 /** Map kqa:// deep links (e.g. kqa://chat, kqa:///documents, kqa://open?path=/..., kqa://auth/callback?code=...) to app routes. */
 export function parseDeepLink(rawUrl: string): DeepLinkTarget | null {
   let url: URL;

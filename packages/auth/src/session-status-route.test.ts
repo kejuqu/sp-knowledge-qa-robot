@@ -13,12 +13,19 @@ vi.mock("@kqa/auth/next", () => ({
 }));
 
 import { GET } from "../../../apps/auth/src/app/api/auth/session/route";
+import * as webSessionRoute from "../../../apps/web/src/app/api/auth/session/route";
 
 beforeEach(() => {
   state.user = null;
 });
 
 describe("GET /api/auth/session", () => {
+  it("apps/web 重新导出 GET 处理器供桌面端探测登录态", async () => {
+    state.user = { id: "u1", email_confirmed_at: "2026-12-11T00:00:00Z" };
+    expect(webSessionRoute.GET).toBeDefined();
+    const response = await webSessionRoute.GET!();
+    expect(await response.json()).toEqual({ authenticated: true });
+  });
   it("匿名用户返回 authenticated: false", async () => {
     const response = await GET();
     expect(response.status).toBe(200);

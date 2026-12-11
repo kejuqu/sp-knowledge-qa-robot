@@ -5,6 +5,14 @@ export interface DesktopConfig {
 
 const trimTrailingSlash = (value: string) => value.replace(/\/+$/, "");
 
+/** Support both DESKTOP_MODE=online and the cross-platform `--online` CLI flag. */
+export function resolveDesktopMode(
+  env: NodeJS.ProcessEnv,
+  argv: readonly string[],
+): string | undefined {
+  return argv.includes("--online") ? "online" : env.DESKTOP_MODE;
+}
+
 /** Resolve target Web and Auth origins for local (default) or online mode. */
 export function resolveDesktopConfig(env: NodeJS.ProcessEnv): DesktopConfig {
   if (env.DESKTOP_MODE === "online") {

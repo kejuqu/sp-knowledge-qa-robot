@@ -1,16 +1,17 @@
 import { app, BrowserWindow, dialog, ipcMain, net, shell } from "electron";
 import fs from "node:fs";
 import path from "node:path";
-import { resolveDesktopConfig, type DesktopConfig } from "./config";
-import { parseDeepLink } from "./deeplink";
+import { resolveDesktopConfig, resolveDesktopMode, type DesktopConfig } from "./config";
+import { extractDeepLinkFromArgv, parseDeepLink } from "./deeplink";
 import { isAllowedAppUrl, isExternalBrowserUrl } from "./navigation";
 import { checkSession } from "./session";
-import { resolveInitialRoute } from "./auth-gate";
+import { createNavigationGuard, resolveInitialRoute } from "./auth-gate";
 
 const PROTOCOL_SCHEME = "kqa";
+const navigationGuard = createNavigationGuard();
 let mainWindow: BrowserWindow | null = null;
+let desktopConfig: DesktopConfig | null = null;
 let pendingDeepLinks: string[] = [];
-let isReady = false;
 
 function loadLocalEnvFiles(mode: string | undefined) {
   const repoRoot = path.resolve(app.getAppPath(), "../..");
@@ -25,10 +26,6 @@ function loadLocalEnvFiles(mode: string | undefined) {
       }
     }
   }
-}
-
-function extractDeepLinkFromArgv(argv: string[]): string | undefined {
-  return argv.find((arg) => arg.startsWith(`${PROTOCOL_SCHEME}://`));
 }
 
 function createWindow(config: DesktopConfig): BrowserWindow {
@@ -76,7 +73,7 @@ function createWindow(config: DesktopConfig): BrowserWindow {
         detail: `原因：${details.reason}`,
       })
       .then(({ response }) => {
-        if (response === 0) void bootstrap();
+        if (response === 0) void bootstrap(config);
         else app.quit();
       });
   });
@@ -89,16 +86,20 @@ function createWindow(config: DesktopConfig): BrowserWindow {
 }
 
 async function navigateToPath(config: DesktopConfig, targetPath: string) {
-  if (!mainWindow) return;
+  const win = mainWindow;
+  if (!win) return;
+  const requestId = navigationGuard.begin();
   try {
     const authenticated = await checkSession(net.fetch, config.webAppUrl);
+    if (!navigationGuard.isCurrent(requestId) || win.isDestroyed()) return;
     const { urlPath } = resolveInitialRoute({ targetPath, authenticated });
     const baseUrl =
       urlPath.startsWith("/signin") && config.authAppUrl !== config.webAppUrl
         ? config.authAppUrl
         : config.webAppUrl;
-    await mainWindow.loadURL(new URL(urlPath, baseUrl).href);
+    await win.loadURL(new URL(urlPath, baseUrl).href);
   } catch (error) {
+    if (!navigationGuard.isCurrent(requestId) || win.isDestroyed()) return;
     dialog.showErrorBox("无法加载应用", `请确认服务已启动：${config.webAppUrl}\n${String(error)}`);
   }
 }
@@ -113,9 +114,10 @@ async function handleDeepLink(rawUrl: string, config: DesktopConfig) {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.focus();
   if (target.kind === "auth-callback") {
+    const requestId = navigationGuard.begin();
     const callbackUrl = new URL("/api/auth/callback", config.webAppUrl);
     callbackUrl.searchParams.set("code", target.code);
-    await mainWindow.loadURL(callbackUrl.href);
+    if (navigationGuard.isCurrent(requestId)) await mainWindow.loadURL(callbackUrl.href);
     return;
   }
   await navigateToPath(config, target.path);
@@ -129,16 +131,41 @@ async function flushPendingDeepLinks(config: DesktopConfig) {
   }
 }
 
-async function bootstrap() {
-  const config = resolveDesktopConfig(process.env);
+async function bootstrap(config: DesktopConfig) {
   if (!mainWindow) mainWindow = createWindow(config);
 
-  const queued = pendingDeepLinks;
-  if (queued.length > 0) {
+  if (pendingDeepLinks.length > 0) {
     await flushPendingDeepLinks(config);
   } else {
     await navigateToPath(config, "/chat");
   }
+}
+
+function enqueueOrHandleDeepLink(rawUrl: string) {
+  if (desktopConfig) {
+    void handleDeepLink(rawUrl, desktopConfig);
+  } else {
+    pendingDeepLinks.push(rawUrl);
+  }
+}
+
+async function startApp() {
+  const mode = resolveDesktopMode(process.env, process.argv);
+  loadLocalEnvFiles(mode);
+  desktopConfig = resolveDesktopConfig({ ...process.env, DESKTOP_MODE: mode });
+
+  if (app.isPackaged) {
+    app.setAsDefaultProtocolClient(PROTOCOL_SCHEME);
+  } else {
+    app.setAsDefaultProtocolClient(PROTOCOL_SCHEME, process.execPath, [
+      path.resolve(process.argv[1]),
+    ]);
+  }
+
+  const coldStartLink = extractDeepLinkFromArgv(process.argv);
+  if (coldStartLink) pendingDeepLinks.push(coldStartLink);
+
+  await bootstrap(desktopConfig);
 }
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
@@ -146,46 +173,35 @@ if (!hasSingleInstanceLock) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv) => {
-    const deepLink = extractDeepLinkFromArgv(argv);
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
     }
-    if (deepLink) {
-      void handleDeepLink(deepLink, resolveDesktopConfig(process.env));
-    }
+    const deepLink = extractDeepLinkFromArgv(argv);
+    if (deepLink) enqueueOrHandleDeepLink(deepLink);
   });
 
   app.on("open-url", (event, url) => {
     event.preventDefault();
-    pendingDeepLinks.push(url);
-    if (isReady) void flushPendingDeepLinks(resolveDesktopConfig(process.env));
+    enqueueOrHandleDeepLink(url);
   });
 
   app.whenReady().then(() => {
-    loadLocalEnvFiles(process.env.DESKTOP_MODE);
-    if (app.isPackaged) {
-      app.setAsDefaultProtocolClient(PROTOCOL_SCHEME);
-    } else {
-      app.setAsDefaultProtocolClient(PROTOCOL_SCHEME, process.execPath, [
-        path.resolve(process.argv[1]),
-      ]);
-    }
-
     ipcMain.handle("desktop:get-info", (event) => {
       if (!mainWindow || event.sender !== mainWindow.webContents) return null;
       return { platform: process.platform, version: app.getVersion() };
     });
 
-    void bootstrap().finally(() => {
-      isReady = true;
-      void flushPendingDeepLinks(resolveDesktopConfig(process.env));
+    void startApp().catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      dialog.showErrorBox("桌面端启动失败", message);
+      app.quit();
     });
   });
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      void bootstrap();
+    if (BrowserWindow.getAllWindows().length === 0 && desktopConfig) {
+      void bootstrap(desktopConfig);
     } else {
       mainWindow?.focus();
     }

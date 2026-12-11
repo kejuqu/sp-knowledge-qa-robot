@@ -6,7 +6,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "dev": "pnpm build && electron .",
-    "dev:online": "DESKTOP_MODE=online pnpm build && electron .",
+    "dev:online": "pnpm build && electron . --online",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "dist": "pnpm build && electron-builder"

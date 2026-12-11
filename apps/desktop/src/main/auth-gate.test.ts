@@ -1,6 +1,31 @@
 import { describe, expect, it, vi } from "vitest";
-import { resolveInitialRoute } from "./auth-gate";
+import { createNavigationGuard, resolveInitialRoute } from "./auth-gate";
+import { resolveDesktopMode } from "./config";
+import { extractDeepLinkFromArgv } from "./deeplink";
 import { checkSession } from "./session";
+
+describe("startup and navigation integration guards", () => {
+  it("支持通过 --online 参数进入线上模式（跨平台脚本兼容）", () => {
+    expect(resolveDesktopMode({}, ["electron", ".", "--online"])).toBe("online");
+    expect(resolveDesktopMode({ DESKTOP_MODE: "online" }, ["electron", "."])).toBe("online");
+    expect(resolveDesktopMode({}, ["electron", "."])).toBeUndefined();
+  });
+
+  it("从冷启动 argv 中提取 kqa:// Deep Link", () => {
+    expect(extractDeepLinkFromArgv(["Electron.exe", "app.asar", "kqa://documents"])).toBe(
+      "kqa://documents",
+    );
+    expect(extractDeepLinkFromArgv(["Electron", "."])).toBeUndefined();
+  });
+
+  it("并发导航时仅允许最新一次请求落地，丢弃过期的会话探测结果", () => {
+    const guard = createNavigationGuard();
+    const first = guard.begin();
+    const second = guard.begin();
+    expect(guard.isCurrent(first)).toBe(false);
+    expect(guard.isCurrent(second)).toBe(true);
+  });
+});
 
 describe("resolveInitialRoute", () => {
   it("未登录访问功能区时跳转登录页并携带 next", () => {
@@ -26,6 +51,14 @@ describe("resolveInitialRoute", () => {
       resolveInitialRoute({ targetPath: "/auth/confirm?token_hash=abc", authenticated: false }),
     ).toEqual({
       urlPath: "/auth/confirm?token_hash=abc",
+    });
+    expect(
+      resolveInitialRoute({
+        targetPath: "/auth/confirm#access_token=abc&refresh_token=def",
+        authenticated: false,
+      }),
+    ).toEqual({
+      urlPath: "/auth/confirm#access_token=abc&refresh_token=def",
     });
   });
 
