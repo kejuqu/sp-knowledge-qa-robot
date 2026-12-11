@@ -1,8 +1,33 @@
 import { describe, expect, it, vi } from "vitest";
-import { createNavigationGuard, resolveInitialRoute } from "./auth-gate";
+import { createNavigationGuard, createSingleFlight, resolveInitialRoute } from "./auth-gate";
 import { resolveDesktopMode } from "./config";
 import { extractDeepLinkFromArgv } from "./deeplink";
 import { checkSession } from "./session";
+
+describe("createSingleFlight", () => {
+  it("并发触发启动时复用同一个进行中的 Promise，结束后可再次执行", async () => {
+    const resolvers: Array<() => void> = [];
+    const fn = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const run = createSingleFlight(fn);
+
+    const first = run();
+    const second = run();
+    expect(first).toBe(second);
+    expect(fn).toHaveBeenCalledTimes(1);
+
+    resolvers[0]();
+    await first;
+    const third = run();
+    expect(fn).toHaveBeenCalledTimes(2);
+    resolvers[1]();
+    await third;
+  });
+});
 
 describe("startup and navigation integration guards", () => {
   it("支持通过 --online 参数进入线上模式（跨平台脚本兼容）", () => {

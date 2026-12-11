@@ -27,3 +27,17 @@ export function createNavigationGuard() {
     isCurrent: (id: number) => id === latest,
   };
 }
+
+/** Coalesce concurrent triggers (e.g. rapid Dock activate + second-instance) into one run. */
+export function createSingleFlight<Args extends unknown[]>(
+  fn: (...args: Args) => Promise<void>,
+): (...args: Args) => Promise<void> {
+  let inFlight: Promise<void> | null = null;
+  return (...args: Args) => {
+    if (inFlight) return inFlight;
+    inFlight = fn(...args).finally(() => {
+      inFlight = null;
+    });
+    return inFlight;
+  };
+}

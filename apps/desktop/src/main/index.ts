@@ -6,13 +6,30 @@ import { extractDeepLinkFromArgv, parseDeepLink } from "./deeplink";
 import { isAllowedAppUrl, isExternalBrowserUrl } from "./navigation";
 import { resolveSessionProxy } from "./proxy";
 import { checkSession } from "./session";
-import { createNavigationGuard, resolveInitialRoute } from "./auth-gate";
+import { createNavigationGuard, createSingleFlight, resolveInitialRoute } from "./auth-gate";
 
 const PROTOCOL_SCHEME = "kqa";
 const navigationGuard = createNavigationGuard();
 let mainWindow: BrowserWindow | null = null;
 let desktopConfig: DesktopConfig | null = null;
 let pendingDeepLinks: string[] = [];
+
+const LOADING_HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#64748b;background:#fff}.spinner{width:20px;height:20px;border:2px solid #e2e8f0;border-top-color:#334155;border-radius:50%;animation:s .8s linear infinite;margin-right:10px}@keyframes s{to{transform:rotate(360deg)}}</style></head><body><div class="spinner"></div>正在加载…</body></html>`;
+
+const toDataUrl = (html: string) => `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+
+function errorHtml(detail: string): string {
+  const escaped = detail.replace(
+    /[&<>"]/g,
+    (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch] ?? ch,
+  );
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>body{margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#334155;background:#fff;gap:12px}p{color:#64748b}</style></head><body><strong>页面加载失败</strong><p>${escaped}</p><button onclick="location.reload()">重试</button></body></html>`;
+}
+
+function getLiveWindow(): BrowserWindow | null {
+  if (mainWindow?.isDestroyed()) mainWindow = null;
+  return mainWindow;
+}
 
 function loadLocalEnvFiles(mode: string | undefined) {
   const repoRoot = path.resolve(app.getAppPath(), "../..");
@@ -37,6 +54,7 @@ function createWindow(config: DesktopConfig): BrowserWindow {
     minWidth: 960,
     minHeight: 600,
     title: "Knowledge QA",
+    show: false,
     backgroundColor: "#ffffff",
     webPreferences: {
       preload: path.join(__dirname, "../preload/index.js"),
@@ -45,6 +63,14 @@ function createWindow(config: DesktopConfig): BrowserWindow {
       sandbox: true,
     },
   });
+
+  win.once("ready-to-show", () => {
+    if (!win.isDestroyed()) win.show();
+  });
+  // Fallback in case ready-to-show is delayed by a slow renderer.
+  setTimeout(() => {
+    if (!win.isDestroyed()) win.show();
+  }, 3000);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (isAllowedAppUrl(url, allowedOrigins)) {
@@ -58,8 +84,15 @@ function createWindow(config: DesktopConfig): BrowserWindow {
 
   win.webContents.on("will-navigate", (event, url) => {
     if (isAllowedAppUrl(url, allowedOrigins)) return;
+    if (url.startsWith("data:")) return;
     event.preventDefault();
     if (isExternalBrowserUrl(url)) void shell.openExternal(url);
+  });
+
+  win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, _url, isMainFrame) => {
+    // -3 (ERR_ABORTED) happens when a newer navigation intentionally supersedes the current one.
+    if (!isMainFrame || errorCode === -3 || win.isDestroyed()) return;
+    void win.loadURL(toDataUrl(errorHtml(`${errorDescription} (${errorCode})`)));
   });
 
   win.webContents.on("render-process-gone", (_event, details) => {
@@ -87,7 +120,7 @@ function createWindow(config: DesktopConfig): BrowserWindow {
 }
 
 async function navigateToPath(config: DesktopConfig, targetPath: string) {
-  const win = mainWindow;
+  const win = getLiveWindow();
   if (!win) return;
   const requestId = navigationGuard.begin();
   try {
@@ -101,24 +134,28 @@ async function navigateToPath(config: DesktopConfig, targetPath: string) {
     await win.loadURL(new URL(urlPath, baseUrl).href);
   } catch (error) {
     if (!navigationGuard.isCurrent(requestId) || win.isDestroyed()) return;
-    dialog.showErrorBox("无法加载应用", `请确认服务已启动：${config.webAppUrl}\n${String(error)}`);
+    // -3 (ERR_ABORTED) means a newer navigation superseded this one; don't render an error.
+    if (error instanceof Error && error.message.includes("(-3)")) return;
+    await win.loadURL(toDataUrl(errorHtml(`无法连接服务：${config.webAppUrl}\n${String(error)}`)));
   }
 }
 
 async function handleDeepLink(rawUrl: string, config: DesktopConfig) {
   const target = parseDeepLink(rawUrl);
   if (!target) return;
-  if (!mainWindow) {
+  const win = getLiveWindow();
+  if (!win) {
     pendingDeepLinks.push(rawUrl);
+    await bootstrap(config);
     return;
   }
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.focus();
+  if (win.isMinimized()) win.restore();
+  win.focus();
   if (target.kind === "auth-callback") {
-    const requestId = navigationGuard.begin();
+    navigationGuard.begin();
     const callbackUrl = new URL("/api/auth/callback", config.webAppUrl);
     callbackUrl.searchParams.set("code", target.code);
-    if (navigationGuard.isCurrent(requestId)) await mainWindow.loadURL(callbackUrl.href);
+    await win.loadURL(callbackUrl.href);
     return;
   }
   await navigateToPath(config, target.path);
@@ -132,13 +169,29 @@ async function flushPendingDeepLinks(config: DesktopConfig) {
   }
 }
 
-async function bootstrap(config: DesktopConfig) {
-  if (!mainWindow) mainWindow = createWindow(config);
+const bootstrap = createSingleFlight(async (config: DesktopConfig) => {
+  if (!getLiveWindow()) {
+    const win = createWindow(config);
+    mainWindow = win;
+    // Wait for the loading screen before navigating to avoid concurrent loadURL aborts (-3).
+    await win.loadURL(toDataUrl(LOADING_HTML));
+    if (win.isDestroyed()) return;
+  }
 
   if (pendingDeepLinks.length > 0) {
     await flushPendingDeepLinks(config);
   } else {
     await navigateToPath(config, "/chat");
+  }
+});
+
+function focusOrBootstrap() {
+  const win = getLiveWindow();
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  } else if (desktopConfig) {
+    void bootstrap(desktopConfig);
   }
 }
 
@@ -175,12 +228,9 @@ if (!hasSingleInstanceLock) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv) => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
     const deepLink = extractDeepLinkFromArgv(argv);
     if (deepLink) enqueueOrHandleDeepLink(deepLink);
+    else focusOrBootstrap();
   });
 
   app.on("open-url", (event, url) => {
@@ -202,11 +252,8 @@ if (!hasSingleInstanceLock) {
   });
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0 && desktopConfig) {
-      void bootstrap(desktopConfig);
-    } else {
-      mainWindow?.focus();
-    }
+    if (BrowserWindow.getAllWindows().length === 0) focusOrBootstrap();
+    else getLiveWindow()?.focus();
   });
 
   app.on("window-all-closed", () => {
