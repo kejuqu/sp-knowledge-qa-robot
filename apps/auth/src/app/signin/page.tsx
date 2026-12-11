@@ -1,15 +1,28 @@
 "use client";
 import { useI18n } from "@kqa/i18n";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { Button } from "@kqa/ui/components/button";
 import { Input } from "@kqa/ui/components/input";
 import { Label } from "@kqa/ui/components/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@kqa/ui/components/card";
 import { BookOpenCheck } from "lucide-react";
+import { safeNextPath } from "@/lib/safe-next";
+
 const WEB_APP_URL = process.env.NEXT_PUBLIC_WEB_APP_URL ?? "http://app.lvh.me:3100";
+
 export default function SignInPage() {
+  return (
+    <Suspense fallback={null}>
+      <SignInForm />
+    </Suspense>
+  );
+}
+
+function SignInForm() {
   const { t } = useI18n();
+  const searchParams = useSearchParams();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -32,8 +45,13 @@ export default function SignInPage() {
       return;
     }
     // 登录成功，跳回主应用（cookie 已写在父域名上，子域名直接生效）
+    const next = safeNextPath(searchParams.get("next"));
     window.location.href =
-      data.membershipStatus === "active" ? WEB_APP_URL : `${WEB_APP_URL}/membership`;
+      data.membershipStatus !== "active"
+        ? `${WEB_APP_URL}/membership`
+        : next
+          ? new URL(next, WEB_APP_URL).href
+          : WEB_APP_URL;
   }
   return (
     <div className="flex min-h-screen items-center justify-center bg-muted/40 px-4 py-20">
