@@ -8,7 +8,8 @@ import { Input } from "@kqa/ui/components/input";
 import { Label } from "@kqa/ui/components/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@kqa/ui/components/card";
 import { BookOpenCheck } from "lucide-react";
-import { safeNextPath } from "@/lib/safe-next";
+// Relative import: apps/web re-exports this page and resolves @/* against apps/web/src.
+import { safeNextPath } from "../../lib/safe-next";
 
 const WEB_APP_URL = process.env.NEXT_PUBLIC_WEB_APP_URL ?? "http://app.lvh.me:3100";
 

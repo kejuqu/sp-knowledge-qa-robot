@@ -65,7 +65,7 @@ function createWindow(config: DesktopConfig): BrowserWindow {
   });
 
   win.webContents.on("render-process-gone", (_event, details) => {
-    if (details.reason === "clean-exit" || details.reason === "aborted") return;
+    if (details.reason === "clean-exit") return;
     void dialog
       .showMessageBox(win, {
         type: "error",
