@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@kqa/
 import { BookOpenCheck } from "lucide-react";
 // Relative import: apps/web re-exports this page and resolves @/* against apps/web/src.
 import { safeNextPath } from "../../lib/safe-next";
+import { buildDesktopAuthCallback } from "../../lib/desktop-auth";
 
 const WEB_APP_URL = process.env.NEXT_PUBLIC_WEB_APP_URL ?? "http://app.lvh.me:3100";
 
@@ -24,8 +25,10 @@ export default function SignInPage() {
 function SignInForm() {
   const { t } = useI18n();
   const searchParams = useSearchParams();
+  const isDesktopClient = searchParams.get("client") === "desktop";
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [desktopCallbackUrl, setDesktopCallbackUrl] = useState("");
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError("");
@@ -37,6 +40,7 @@ function SignInForm() {
       body: JSON.stringify({
         email: form.get("email"),
         password: form.get("password"),
+        ...(isDesktopClient ? { client: "desktop" } : {}),
       }),
     });
     const data = await res.json();
@@ -45,14 +49,37 @@ function SignInForm() {
       setError(data.error ?? t("登录失败"));
       return;
     }
+    const next = safeNextPath(searchParams.get("next")) ?? "/chat";
+    if (isDesktopClient && data.session?.access_token && data.session?.refresh_token) {
+      const callbackUrl = buildDesktopAuthCallback(data.session, next);
+      setDesktopCallbackUrl(callbackUrl);
+      window.location.href = callbackUrl;
+      return;
+    }
     // 登录成功，跳回主应用（cookie 已写在父域名上，子域名直接生效）
-    const next = safeNextPath(searchParams.get("next"));
     window.location.href =
       data.membershipStatus !== "active"
         ? `${WEB_APP_URL}/membership`
         : next
           ? new URL(next, WEB_APP_URL).href
           : WEB_APP_URL;
+  }
+  if (desktopCallbackUrl) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-muted/40 px-4 py-20">
+        <Card className="w-full max-w-sm text-center">
+          <CardHeader>
+            <CardTitle className="text-xl">{t("登录成功")}</CardTitle>
+            <CardDescription>{t("正在返回桌面客户端…")}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <a href={desktopCallbackUrl} className="text-primary underline underline-offset-4">
+              {t("如果没有自动跳转，请点击返回桌面端")}
+            </a>
+          </CardContent>
+        </Card>
+      </div>
+    );
   }
   return (
     <div className="flex min-h-screen items-center justify-center bg-muted/40 px-4 py-20">

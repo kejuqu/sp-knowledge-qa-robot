@@ -1,11 +1,18 @@
-import { app, BrowserWindow, dialog, ipcMain, net, session, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveDesktopConfig, resolveDesktopMode, type DesktopConfig } from "./config";
-import { extractDeepLinkFromArgv, parseDeepLink } from "./deeplink";
-import { isAllowedAppUrl, isExternalBrowserUrl } from "./navigation";
+import { extractDeepLinkFromArgv, isSafeRelativePath, parseDeepLink } from "./deeplink";
+import {
+  INTERNAL_SCHEME,
+  buildBrowserLoginUrl,
+  internalPageUrl,
+  isInternalPageUrl,
+  renderInternalPage,
+} from "./internal-pages";
+import { resolveWindowOpenAction } from "./navigation";
 import { resolveSessionProxy } from "./proxy";
-import { checkSession } from "./session";
+import { checkSession, establishSession } from "./session";
 import { createNavigationGuard, createSingleFlight, resolveInitialRoute } from "./auth-gate";
 
 const PROTOCOL_SCHEME = "kqa";
@@ -14,16 +21,18 @@ let mainWindow: BrowserWindow | null = null;
 let desktopConfig: DesktopConfig | null = null;
 let pendingDeepLinks: string[] = [];
 
-const LOADING_HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#64748b;background:#fff}.spinner{width:20px;height:20px;border:2px solid #e2e8f0;border-top-color:#334155;border-radius:50%;animation:s .8s linear infinite;margin-right:10px}@keyframes s{to{transform:rotate(360deg)}}</style></head><body><div class="spinner"></div>正在加载…</body></html>`;
+protocol.registerSchemesAsPrivileged([
+  { scheme: INTERNAL_SCHEME, privileges: { standard: true, secure: true } },
+]);
 
-const toDataUrl = (html: string) => `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
-
-function errorHtml(detail: string): string {
-  const escaped = detail.replace(
-    /[&<>"]/g,
-    (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch] ?? ch,
-  );
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>body{margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#334155;background:#fff;gap:12px}p{color:#64748b}</style></head><body><strong>页面加载失败</strong><p>${escaped}</p><button onclick="location.reload()">重试</button></body></html>`;
+async function openInSystemBrowser(url: string) {
+  console.info("[desktop] open-external:", url);
+  try {
+    await shell.openExternal(url);
+  } catch (error) {
+    console.error("[desktop] open-external failed:", error);
+    dialog.showErrorBox("无法打开系统浏览器", `${url}\n${String(error)}`);
+  }
 }
 
 function getLiveWindow(): BrowserWindow | null {
@@ -73,26 +82,29 @@ function createWindow(config: DesktopConfig): BrowserWindow {
   }, 3000);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedAppUrl(url, allowedOrigins)) {
-      const target = new URL(url);
-      void navigateToPath(config, `${target.pathname}${target.search}`);
-    } else if (isExternalBrowserUrl(url)) {
-      void shell.openExternal(url);
+    console.info("[desktop] window-open:", url);
+    const decision = resolveWindowOpenAction(url, allowedOrigins);
+    if (decision.action === "route") {
+      void navigateToPath(config, decision.path);
+    } else if (decision.action === "external") {
+      void openInSystemBrowser(url);
     }
     return { action: "deny" };
   });
 
   win.webContents.on("will-navigate", (event, url) => {
-    if (isAllowedAppUrl(url, allowedOrigins)) return;
-    if (url.startsWith("data:")) return;
+    console.info("[desktop] will-navigate:", url);
+    if (isInternalPageUrl(url)) return;
+    const decision = resolveWindowOpenAction(url, allowedOrigins);
+    if (decision.action === "route") return;
     event.preventDefault();
-    if (isExternalBrowserUrl(url)) void shell.openExternal(url);
+    if (decision.action === "external") void openInSystemBrowser(url);
   });
 
   win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, _url, isMainFrame) => {
     // -3 (ERR_ABORTED) happens when a newer navigation intentionally supersedes the current one.
     if (!isMainFrame || errorCode === -3 || win.isDestroyed()) return;
-    void win.loadURL(toDataUrl(errorHtml(`${errorDescription} (${errorCode})`)));
+    void win.loadURL(internalPageUrl("error", { detail: `${errorDescription} (${errorCode})` }));
   });
 
   win.webContents.on("render-process-gone", (_event, details) => {
@@ -126,17 +138,19 @@ async function navigateToPath(config: DesktopConfig, targetPath: string) {
   try {
     const authenticated = await checkSession(net.fetch, config.webAppUrl);
     if (!navigationGuard.isCurrent(requestId) || win.isDestroyed()) return;
+    if (!authenticated) {
+      await win.loadURL(internalPageUrl("login", { next: targetPath }));
+      return;
+    }
     const { urlPath } = resolveInitialRoute({ targetPath, authenticated });
-    const baseUrl =
-      urlPath.startsWith("/signin") && config.authAppUrl !== config.webAppUrl
-        ? config.authAppUrl
-        : config.webAppUrl;
-    await win.loadURL(new URL(urlPath, baseUrl).href);
+    await win.loadURL(new URL(urlPath, config.webAppUrl).href);
   } catch (error) {
     if (!navigationGuard.isCurrent(requestId) || win.isDestroyed()) return;
     // -3 (ERR_ABORTED) means a newer navigation superseded this one; don't render an error.
     if (error instanceof Error && error.message.includes("(-3)")) return;
-    await win.loadURL(toDataUrl(errorHtml(`无法连接服务：${config.webAppUrl}\n${String(error)}`)));
+    await win.loadURL(
+      internalPageUrl("error", { detail: `无法连接服务：${config.webAppUrl}\n${String(error)}` }),
+    );
   }
 }
 
@@ -158,6 +172,20 @@ async function handleDeepLink(rawUrl: string, config: DesktopConfig) {
     await win.loadURL(callbackUrl.href);
     return;
   }
+  if (target.kind === "auth-session") {
+    const requestId = navigationGuard.begin();
+    await win.loadURL(internalPageUrl("loading"));
+    const ok = await establishSession(net.fetch, config.webAppUrl, target);
+    if (!navigationGuard.isCurrent(requestId) || win.isDestroyed()) return;
+    if (!ok) {
+      await win.loadURL(
+        internalPageUrl("error", { detail: "浏览器登录态已过期或无效，请重新登录" }),
+      );
+      return;
+    }
+    await navigateToPath(config, target.next);
+    return;
+  }
   await navigateToPath(config, target.path);
 }
 
@@ -174,7 +202,7 @@ const bootstrap = createSingleFlight(async (config: DesktopConfig) => {
     const win = createWindow(config);
     mainWindow = win;
     // Wait for the loading screen before navigating to avoid concurrent loadURL aborts (-3).
-    await win.loadURL(toDataUrl(LOADING_HTML));
+    await win.loadURL(internalPageUrl("loading"));
     if (win.isDestroyed()) return;
   }
 
@@ -209,13 +237,12 @@ async function startApp() {
   desktopConfig = resolveDesktopConfig({ ...process.env, DESKTOP_MODE: mode });
   await session.defaultSession.setProxy(resolveSessionProxy(mode));
 
-  if (app.isPackaged) {
-    app.setAsDefaultProtocolClient(PROTOCOL_SCHEME);
-  } else {
-    app.setAsDefaultProtocolClient(PROTOCOL_SCHEME, process.execPath, [
-      path.resolve(process.argv[1]),
-    ]);
-  }
+  const protocolRegistered = app.isPackaged
+    ? app.setAsDefaultProtocolClient(PROTOCOL_SCHEME)
+    : app.setAsDefaultProtocolClient(PROTOCOL_SCHEME, process.execPath, [
+        path.resolve(process.argv[1]),
+      ]);
+  console.info(`[desktop] ${PROTOCOL_SCHEME}:// protocol registered:`, protocolRegistered);
 
   const coldStartLink = extractDeepLinkFromArgv(process.argv);
   if (coldStartLink) pendingDeepLinks.push(coldStartLink);
@@ -239,9 +266,32 @@ if (!hasSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    protocol.handle(INTERNAL_SCHEME, (request) =>
+      renderInternalPage(request.url, desktopConfig?.authAppUrl ?? "http://auth.lvh.me:3001"),
+    );
+
     ipcMain.handle("desktop:get-info", (event) => {
       if (!mainWindow || event.sender !== mainWindow.webContents) return null;
       return { platform: process.platform, version: app.getVersion() };
+    });
+
+    ipcMain.handle("desktop:open-browser-login", async (event, nextPath: unknown) => {
+      const senderUrl = event.senderFrame?.url ?? "";
+      if (!mainWindow || event.sender !== mainWindow.webContents || !isInternalPageUrl(senderUrl)) {
+        return { ok: false, error: "非法调用来源" };
+      }
+      if (!desktopConfig) return { ok: false, error: "桌面配置未就绪" };
+      const safeNext =
+        typeof nextPath === "string" && isSafeRelativePath(nextPath) ? nextPath : "/chat";
+      const loginUrl = buildBrowserLoginUrl(desktopConfig.authAppUrl, safeNext);
+      try {
+        console.info("[desktop] open-browser-login:", loginUrl);
+        await shell.openExternal(loginUrl);
+        return { ok: true };
+      } catch (error) {
+        console.error("[desktop] open-browser-login failed:", error);
+        return { ok: false, error: String(error) };
+      }
     });
 
     void startApp().catch((error: unknown) => {

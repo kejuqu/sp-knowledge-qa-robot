@@ -1,5 +1,7 @@
 export type DeepLinkTarget =
-  { kind: "route"; path: string } | { kind: "auth-callback"; code: string };
+  | { kind: "route"; path: string }
+  | { kind: "auth-callback"; code: string }
+  | { kind: "auth-session"; accessToken: string; refreshToken: string; next: string };
 
 const ROUTE_ROOTS = new Set([
   "chat",
@@ -52,6 +54,23 @@ export function parseDeepLink(rawUrl: string): DeepLinkTarget | null {
   }
 
   if (url.hostname === "auth" && url.pathname === "/callback") {
+    const fragment = new URLSearchParams(url.hash.slice(1));
+    const accessToken = fragment.get("access_token");
+    const refreshToken = fragment.get("refresh_token");
+    if (
+      accessToken &&
+      refreshToken &&
+      !hasControlChars(accessToken) &&
+      !hasControlChars(refreshToken)
+    ) {
+      const nextParam = fragment.get("next");
+      return {
+        kind: "auth-session",
+        accessToken,
+        refreshToken,
+        next: isSafeRelativePath(nextParam) ? nextParam : "/chat",
+      };
+    }
     const code = url.searchParams.get("code");
     return code && !hasControlChars(code) ? { kind: "auth-callback", code } : null;
   }
