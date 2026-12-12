@@ -22,11 +22,28 @@ pnpm --filter @kqa/desktop dev:online
 
 支持的 Deep Link 形式：
 
-| 链接                             | 行为                                                      |
-| -------------------------------- | --------------------------------------------------------- |
-| `kqa://chat`、`kqa:///documents` | 校验登录态后进入对应功能区                                |
-| `kqa://open?path=/settings`      | 跳转到指定站内相对路径（拒绝 `//`、外部域名与反斜杠路径） |
-| `kqa://auth/callback?code=...`   | 转发到 Web 端 `/api/auth/callback` 完成 PKCE 会话交换     |
+| 链接                                                              | 行为                                                                               |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `kqa://chat`、`kqa:///documents`                                  | 校验登录态后进入对应功能区                                                         |
+| `kqa://open?path=/settings`                                       | 跳转到指定站内相对路径（拒绝 `//`、外部域名与反斜杠路径）                          |
+| `kqa://auth/callback?code=...`                                    | 转发到 Web 端 `/api/auth/callback` 完成 PKCE 会话交换                              |
+| `kqa://auth/callback#access_token=...&refresh_token=...&next=...` | 浏览器登录成功后回传令牌，桌面端调用 `/api/auth/session` 建立 Cookie 并进入 `next` |
+
+### macOS 浏览器登录回跳
+
+未登录时桌面端会显示内置引导页，点击后通过 `shell.openExternal` 打开 `AUTH_APP_URL/signin?client=desktop&next=...`。浏览器登录成功后跳转到 `kqa://auth/callback#...`，由操作系统唤起桌面端。
+
+> [!NOTE]
+> macOS 要求应用包的 `Info.plist` 声明 `CFBundleURLTypes` 才能接管自定义协议；直接用 `electron .` 开发时，默认 Bundle ID 为 `com.github.Electron`，若本机安装了同样沿用默认 Bundle ID 的应用（例如微信开发者工具 `wechatwebdevtools.app`），系统可能把 `kqa://` 路由到该应用。如需在 macOS 本地完整验证浏览器登录回跳，可构建免安装应用包（独立 Bundle ID `com.kqa.desktop`）后启动一次：
+>
+> ```bash
+> # 先停掉正在运行的 pnpm --filter @kqa/desktop dev（共用 userData 与单实例锁）
+> cd apps/desktop
+> CSC_IDENTITY_AUTO_DISCOVERY=false pnpm exec electron-builder --dir
+> open "release/mac-arm64/Knowledge QA.app"
+> ```
+>
+> 启动时会打印 `[desktop] kqa:// protocol registered: true` 并将 `kqa://` 默认处理器切换为 Knowledge QA。国内网络下载 Electron 超时时可加 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`。若后台存在无头浏览器进程导致点击后未弹出窗口，可点登录页下方的“复制登录链接手动打开”。
 
 手动验证（已安装并打包/注册协议后）：
 

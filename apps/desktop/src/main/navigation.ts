@@ -18,3 +18,19 @@ export function isExternalBrowserUrl(targetUrl: string): boolean {
     return false;
   }
 }
+
+export type WindowOpenAction =
+  { action: "route"; path: string } | { action: "external" } | { action: "deny" };
+
+/** Route trusted in-app popups internally, and force desktop browser-login popups into the OS browser. */
+export function resolveWindowOpenAction(
+  targetUrl: string,
+  allowedOrigins: readonly string[],
+): WindowOpenAction {
+  if (isAllowedAppUrl(targetUrl, [...allowedOrigins])) {
+    const url = new URL(targetUrl);
+    if (url.searchParams.get("client") === "desktop") return { action: "external" };
+    return { action: "route", path: `${url.pathname}${url.search}` };
+  }
+  return isExternalBrowserUrl(targetUrl) ? { action: "external" } : { action: "deny" };
+}

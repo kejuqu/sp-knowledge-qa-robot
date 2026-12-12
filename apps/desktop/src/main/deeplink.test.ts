@@ -58,12 +58,41 @@ describe("parseDeepLink", () => {
     });
   });
 
+  it("解析浏览器登录回传的 access_token / refresh_token 与目标路径", () => {
+    const hash = new URLSearchParams({
+      access_token: "tok-abc",
+      refresh_token: "ref-def",
+      next: "/documents",
+    }).toString();
+    expect(parseDeepLink(`kqa://auth/callback#${hash}`)).toEqual({
+      kind: "auth-session",
+      accessToken: "tok-abc",
+      refreshToken: "ref-def",
+      next: "/documents",
+    });
+  });
+
+  it("浏览器登录回传的 next 不安全时回退到 /chat", () => {
+    const hash = new URLSearchParams({
+      access_token: "tok-abc",
+      refresh_token: "ref-def",
+      next: "https://evil.com",
+    }).toString();
+    expect(parseDeepLink(`kqa://auth/callback#${hash}`)).toEqual({
+      kind: "auth-session",
+      accessToken: "tok-abc",
+      refreshToken: "ref-def",
+      next: "/chat",
+    });
+  });
+
   it.each([
     "kqa://open?path=https://evil.com",
     "kqa://open?path=//evil.com",
     "kqa://open?path=/\\evil.com",
     "kqa://unknown-host/chat",
     "kqa://auth/callback",
+    "kqa://auth/callback#access_token=only-one",
     "https://evil.com/chat",
     "not a url",
   ])("拒绝不安全或无法识别的 Deep Link: %s", (raw) => {

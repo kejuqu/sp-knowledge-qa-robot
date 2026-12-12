@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createNavigationGuard, createSingleFlight, resolveInitialRoute } from "./auth-gate";
 import { resolveDesktopMode } from "./config";
 import { extractDeepLinkFromArgv } from "./deeplink";
-import { checkSession } from "./session";
+import { checkSession, establishSession } from "./session";
 
 describe("createSingleFlight", () => {
   it("并发触发启动时复用同一个进行中的 Promise，结束后可再次执行", async () => {
@@ -116,6 +116,34 @@ describe("checkSession", () => {
         async () => Promise.reject(new Error("offline")),
         "http://app.lvh.me:3100",
       ),
+    ).toBe(false);
+  });
+});
+
+describe("establishSession", () => {
+  it("将浏览器回传的令牌提交给 /api/auth/session 写入桌面端 Cookie", async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ ok: true }));
+    const ok = await establishSession(fetchImpl, "http://app.lvh.me:3100", {
+      accessToken: "tok-1",
+      refreshToken: "ref-1",
+    });
+    expect(ok).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "http://app.lvh.me:3100/api/auth/session",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ access_token: "tok-1", refresh_token: "ref-1" }),
+      }),
+    );
+  });
+
+  it("会话写入失败时返回 false", async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ error: "expired" }, { status: 400 }));
+    expect(
+      await establishSession(fetchImpl, "http://app.lvh.me:3100", {
+        accessToken: "bad",
+        refreshToken: "bad",
+      }),
     ).toBe(false);
   });
 });

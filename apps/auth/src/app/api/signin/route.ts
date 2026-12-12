@@ -41,5 +41,17 @@ export async function POST(request: Request) {
     .maybeSingle();
   if (memberError)
     return NextResponse.json({ error: "无法读取团队信息，请稍后重试" }, { status: 503 });
-  return NextResponse.json({ ok: true, membershipStatus: member?.status ?? "incomplete" });
+  return NextResponse.json({
+    ok: true,
+    membershipStatus: member?.status ?? "incomplete",
+    // Browser-login handoff: return tokens only when explicitly requested by the desktop client.
+    ...(body.client === "desktop" && data.session
+      ? {
+          session: {
+            access_token: data.session.access_token,
+            refresh_token: data.session.refresh_token,
+          },
+        }
+      : {}),
+  });
 }
