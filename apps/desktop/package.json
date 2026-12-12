@@ -1,0 +1,22 @@
+{
+  "name": "@kqa/desktop",
+  "private": true,
+  "version": "0.0.0",
+  "main": "dist/main/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "dev": "pnpm build && electron .",
+    "dev:online": "pnpm build && electron . --online",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "dist": "pnpm build && electron-builder"
+  },
+  "devDependencies": {
+    "@kqa/tsconfig": "workspace:*",
+    "@types/node": "^22.15.0",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.8.0",
+    "vitest": "^5.0.5"
+  }
+}

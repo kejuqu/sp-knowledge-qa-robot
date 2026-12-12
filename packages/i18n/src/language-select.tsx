@@ -2,31 +2,41 @@
 import { useTransition } from "react";
 import { useLocale } from "next-intl";
 import { useRouter } from "next/navigation";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@kqa/ui/components/select";
 import { setLocale } from "./actions";
-import { locales, localeNames } from "./config";
+import { isLocale, locales, localeNames } from "./config";
 export function LanguageSelect() {
   const locale = useLocale();
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   return (
-    <select
-      aria-label="Language / 语言 / 言語"
+    <Select
       value={locale}
       disabled={pending}
-      className="max-w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground disabled:opacity-50"
-      onChange={(event) => {
-        const value = event.target.value;
+      onValueChange={(value) => {
+        if (!isLocale(value)) return;
         startTransition(async () => {
           await setLocale(value);
           router.refresh();
         });
       }}
     >
-      {locales.map((value) => (
-        <option key={value} value={value}>
-          {localeNames[value]}
-        </option>
-      ))}
-    </select>
+      <SelectTrigger aria-label="Language / 语言 / 言語" className="bg-background">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent position="popper" align="end">
+        {locales.map((value) => (
+          <SelectItem key={value} value={value}>
+            {localeNames[value]}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }

@@ -12,6 +12,7 @@
     "./styles.css": "./src/styles.css"
   },
   "dependencies": {
+    "@kqa/ui": "workspace:*",
     "next-intl": "4.14.9"
   },
   "peerDependencies": {

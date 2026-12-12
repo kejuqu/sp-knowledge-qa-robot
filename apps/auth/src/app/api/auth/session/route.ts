@@ -1,4 +1,14 @@
 import { getSupabaseServerClient } from "@kqa/auth/next";
+
+/** Lightweight session probe used by the Electron desktop shell to gate functional routes. */
+export async function GET() {
+  const client = await getSupabaseServerClient();
+  const {
+    data: { user },
+  } = await client.auth.getUser();
+  return Response.json({ authenticated: Boolean(user?.email_confirmed_at) });
+}
+
 /** Accept an Auth invitation's fragment tokens; validate remotely before issuing httpOnly cookies. */
 export async function POST(request: Request) {
   if (!request.headers.get("content-type")?.startsWith("application/json"))

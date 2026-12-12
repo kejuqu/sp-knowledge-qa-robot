@@ -1,0 +1,22 @@
+appId: com.kqa.desktop
+productName: Knowledge QA
+directories:
+  output: release
+files:
+  - dist/**
+  - package.json
+protocols:
+  - name: kqa
+    schemes:
+      - kqa
+mac:
+  target:
+    - dmg
+    - zip
+  category: public.app-category.productivity
+win:
+  target:
+    - nsis
+linux:
+  target:
+    - AppImage
