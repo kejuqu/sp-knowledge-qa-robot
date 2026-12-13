@@ -2,7 +2,7 @@ import { getTenantUser } from "@/lib/tenant-user";
 import { NextResponse } from "next/server";
 import { result } from "@kqa/db";
 import { getSupabaseServerClient } from "@kqa/auth/next";
-import { streamRagAnswer } from "@kqa/ai";
+import { streamRagAnswer, detectChatExportIntent, mayRequestChatExport } from "@kqa/ai";
 import { getModelConfigForTenant } from "@/lib/model-config";
 
 /**
@@ -15,7 +15,7 @@ export async function POST(request: Request) {
   if (!user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
 
   const client = await getSupabaseServerClient();
-  const { conversationId, message, documentIds, editMessageId } = await request.json();
+  const { conversationId, message, documentIds, editMessageId, client: clientKind } = await request.json();
   if (typeof message !== "string" || !message.trim() || message.length > 20000) {
     return NextResponse.json({ error: "message is required" }, { status: 400 });
   }
@@ -41,6 +41,36 @@ export async function POST(request: Request) {
         .maybeSingle(),
     );
     if (!conversation) return NextResponse.json({ error: "对话不存在" }, { status: 404 });
+  }
+
+  // 桌面端导出意图：不落库导出指令、不触发 RAG，直接返回 export_request 由前端弹确认卡片。
+  if (!editMessageId && clientKind === "desktop" && mayRequestChatExport(message)) {
+    const config = await getModelConfigForTenant(user.tenantId);
+    const intent = await detectChatExportIntent(message, config, request.signal);
+    if (intent.wantsExport) {
+      const existing = convId
+        ? await result(
+            client.from("messages").select("id").eq("conversation_id", convId).limit(1),
+          )
+        : [];
+      const hasContent = Boolean(existing?.length);
+      const encoder = new TextEncoder();
+      const metaLine =
+        JSON.stringify({ conversationId: convId ?? null, userMessageId: null, exportOnly: true }) + "\n";
+      const eventLine = hasContent
+        ? JSON.stringify({ type: "export_request", format: intent.format, title: intent.title ?? null }) + "\n"
+        : JSON.stringify({ type: "delta", content: "当前会话还没有可导出的内容。" }) + "\n";
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(metaLine));
+            controller.enqueue(encoder.encode(eventLine));
+            controller.close();
+          },
+        }),
+        { headers: { "Content-Type": "application/x-ndjson; charset=utf-8" } },
+      );
+    }
   }
   if (!convId) {
     const conv = await result(
