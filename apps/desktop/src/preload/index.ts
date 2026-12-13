@@ -2,6 +2,10 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import type { SyncProgress, SyncSummary } from "../main/knowledge-sync";
 import type { WorkspaceDirectory } from "../main/workspace-store";
 import type {
+  ChatExportPayload,
+  ChatExportResult,
+} from "../main/chat-export-service";
+import type {
   WorkspaceOpenTarget,
   WorkspaceSyncProgressEvent,
   WorkspaceSyncResult,
@@ -25,6 +29,8 @@ export interface DesktopBridge {
       options?: { documentIds?: string[] },
     ) => Promise<WorkspaceSyncResult>;
     onSyncProgress: (callback: (event: WorkspaceSyncProgressEvent) => void) => () => void;
+    exportChat: (payload: ChatExportPayload) => Promise<ChatExportResult>;
+    openChatExports: (id: string) => Promise<{ ok: boolean; error?: string }>;
   };
 }
 
@@ -52,10 +58,14 @@ const bridge: DesktopBridge = {
       ipcRenderer.on(WORKSPACE_SYNC_PROGRESS_CHANNEL, listener);
       return () => ipcRenderer.removeListener(WORKSPACE_SYNC_PROGRESS_CHANNEL, listener);
     },
+    exportChat: (payload) => ipcRenderer.invoke("desktop:workspace:export-chat", payload),
+    openChatExports: (id) => ipcRenderer.invoke("desktop:workspace:open-chat-exports", id),
   },
 };
 
 export type {
+  ChatExportPayload,
+  ChatExportResult,
   SyncProgress,
   SyncSummary,
   WorkspaceDirectory,

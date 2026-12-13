@@ -30,6 +30,35 @@ export type DesktopSyncResult =
   | { ok: true; summary: DesktopSyncSummary }
   | { ok: false; error: string };
 
+export type DesktopChatExportFormat = "docx" | "pdf" | "md" | "txt" | "html" | "xlsx";
+
+export interface DesktopChatExportCitation {
+  documentId: string;
+  filename: string;
+  chunkIndex: number;
+  content: string;
+  score?: number;
+}
+
+export interface DesktopChatExportMessage {
+  role: "user" | "assistant";
+  content: string;
+  citations?: DesktopChatExportCitation[] | null;
+}
+
+export interface DesktopChatExportPayload {
+  workspaceId: string;
+  format: DesktopChatExportFormat;
+  fileName: string;
+  title: string;
+  messages: DesktopChatExportMessage[];
+  includeCitations: boolean;
+}
+
+export type DesktopChatExportResult =
+  | { ok: true; filePath: string; fileName: string }
+  | { ok: false; error: string };
+
 export interface DesktopBridge {
   platform: string;
   workspaces: {
@@ -45,6 +74,8 @@ export interface DesktopBridge {
       options?: { documentIds?: string[] },
     ) => Promise<DesktopSyncResult>;
     onSyncProgress: (callback: (event: DesktopSyncProgressEvent) => void) => () => void;
+    exportChat: (payload: DesktopChatExportPayload) => Promise<DesktopChatExportResult>;
+    openChatExports: (id: string) => Promise<{ ok: boolean; error?: string }>;
   };
 }
 
