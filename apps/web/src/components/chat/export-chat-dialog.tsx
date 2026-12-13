@@ -18,7 +18,14 @@ import { Label } from "@kqa/ui/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@kqa/ui/components/select";
 import { CheckCircle2, FolderOpen, Loader2 } from "lucide-react";
 import { getDesktopBridge } from "@/lib/use-desktop";
-import { buildExportSnapshot, exportChatWithWorkspace, type ExportScope } from "@/lib/chat-export";
+import {
+  buildDraftExportSnapshot,
+  buildExportSnapshot,
+  exportChatWithWorkspace,
+  formatChatExportError,
+  type ExportScope,
+} from "@/lib/chat-export";
+import { MessageMarkdown } from "@/components/chat/message-markdown";
 import type {
   DesktopChatExportFormat,
   DesktopWorkspace,
@@ -66,6 +73,7 @@ export function ExportOptionsForm({
   initialFormat = "docx",
   initialFileName,
   initialAnswerId,
+  hasDraft = false,
   workspaces,
   exporting,
   onSubmit,
@@ -73,6 +81,7 @@ export function ExportOptionsForm({
   initialFormat?: DesktopChatExportFormat;
   initialFileName: string;
   initialAnswerId?: string;
+  hasDraft?: boolean;
   workspaces: DesktopWorkspace[];
   exporting: boolean;
   onSubmit: (values: ExportFormValues) => void;
@@ -106,18 +115,20 @@ export function ExportOptionsForm({
         </Select>
       </div>
 
-      <div className="space-y-1.5">
-        <Label>{t("导出范围")}</Label>
-        <Select value={scope} onValueChange={(value) => setScope(value as ExportScope)} disabled={exporting}>
-          <SelectTrigger className="w-full">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="conversation">{t("整个会话")}</SelectItem>
-            {initialAnswerId && <SelectItem value="answer">{t("当前这条回答")}</SelectItem>}
-          </SelectContent>
-        </Select>
-      </div>
+      {!hasDraft && (
+        <div className="space-y-1.5">
+          <Label>{t("导出范围")}</Label>
+          <Select value={scope} onValueChange={(value) => setScope(value as ExportScope)} disabled={exporting}>
+            <SelectTrigger className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="conversation">{t("整个会话")}</SelectItem>
+              {initialAnswerId && <SelectItem value="answer">{t("当前这条回答")}</SelectItem>}
+            </SelectContent>
+          </Select>
+        </div>
+      )}
 
       <div className="space-y-1.5">
         <Label>{t("目标工作目录")}</Label>
@@ -193,6 +204,7 @@ export function ExportChatDialog({
   initialAnswerId,
   initialFormat = "docx",
   initialTitle,
+  draft,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -200,6 +212,7 @@ export function ExportChatDialog({
   initialAnswerId?: string;
   initialFormat?: DesktopChatExportFormat;
   initialTitle?: string;
+  draft?: string;
 }) {
   const { t } = useI18n();
   const bridge = getDesktopBridge();
@@ -227,21 +240,31 @@ export function ExportChatDialog({
 
   const preview = useMemo(
     () =>
-      buildExportSnapshot(history, {
-        scope: initialAnswerId ? "answer" : "conversation",
-        targetMessageId: initialAnswerId,
-        includeCitations: true,
-      }),
-    [history, initialAnswerId],
+      draft
+        ? buildDraftExportSnapshot(draft, history, {
+            includeCitations: true,
+            fallbackTitle: initialTitle,
+          })
+        : buildExportSnapshot(history, {
+            scope: initialAnswerId ? "answer" : "conversation",
+            targetMessageId: initialAnswerId,
+            includeCitations: true,
+          }),
+    [draft, history, initialAnswerId, initialTitle],
   );
 
   async function handleSubmit(values: ExportFormValues) {
     if (!bridge || exporting) return;
-    const snapshot = buildExportSnapshot(history, {
-      scope: values.scope,
-      targetMessageId: initialAnswerId,
-      includeCitations: values.includeCitations,
-    });
+    const snapshot = draft
+      ? buildDraftExportSnapshot(draft, history, {
+          includeCitations: values.includeCitations,
+          fallbackTitle: initialTitle,
+        })
+      : buildExportSnapshot(history, {
+          scope: values.scope,
+          targetMessageId: initialAnswerId,
+          includeCitations: values.includeCitations,
+        });
     if (snapshot.messages.length === 0) {
       setError(t("当前会话还没有可导出的内容。"));
       return;
@@ -277,7 +300,7 @@ export function ExportChatDialog({
       }
       setSaved({ fileName: result.fileName, filePath: result.filePath, workspaceId: outcome.pickedWorkspace?.id ?? values.workspaceId });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(t(formatChatExportError(err)));
     } finally {
       setExporting(false);
     }
@@ -323,12 +346,18 @@ export function ExportChatDialog({
                 {error}
               </p>
             )}
+            {draft && (
+              <div className="max-h-44 overflow-y-auto rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm">
+                <MessageMarkdown content={draft} />
+              </div>
+            )}
             {open && (
               <ExportOptionsForm
-                key={`${initialFormat}-${initialAnswerId ?? "all"}`}
+                key={`${initialFormat}-${initialAnswerId ?? "all"}-${draft ? "draft" : "raw"}`}
                 initialFormat={initialFormat}
                 initialFileName={initialTitle?.trim() || preview.title}
                 initialAnswerId={initialAnswerId}
+                hasDraft={Boolean(draft)}
                 workspaces={workspaces}
                 exporting={exporting}
                 onSubmit={(values) => void handleSubmit(values)}

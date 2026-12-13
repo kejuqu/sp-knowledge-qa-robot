@@ -92,3 +92,53 @@ export async function exportChatWithWorkspace(
   const result = await bridge.exportChat({ ...payload, workspaceId });
   return { cancelled: false, pickedWorkspace, result };
 }
+
+/** Wrap an AI-generated Markdown draft into a single export message, optionally keeping source citations. */
+export function buildDraftExportSnapshot(
+  draft: string,
+  sourceMessages: ExportableMessage[],
+  options: { includeCitations: boolean; fallbackTitle?: string },
+): { title: string; messages: DesktopChatExportMessage[] } {
+  const seen = new Set<string>();
+  const citations: NonNullable<ExportableMessage["citations"]> = [];
+  if (options.includeCitations) {
+    for (const message of sourceMessages) {
+      for (const citation of message.citations ?? []) {
+        const key = `${citation.documentId}:${citation.chunkIndex}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        citations.push(citation);
+      }
+    }
+  }
+  const title = options.fallbackTitle?.trim().slice(0, TITLE_MAX_LENGTH) || deriveTitle(sourceMessages);
+  return {
+    title,
+    messages: [
+      {
+        role: "assistant",
+        content: draft,
+        citations: citations.length
+          ? citations.map((c) => ({
+              documentId: c.documentId,
+              filename: c.filename,
+              chunkIndex: c.chunkIndex,
+              content: c.content ?? "",
+              ...(typeof c.score === "number" ? { score: c.score } : {}),
+            }))
+          : null,
+      },
+    ],
+  };
+}
+
+const STALE_EXPORT_HANDLER_MESSAGE = "桌面客户端尚未加载导出功能，请完全退出（Cmd+Q）并重新启动客户端后重试。";
+
+/** Translate Electron's "No handler registered" failure when the desktop main process predates the export IPC. */
+export function formatChatExportError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  if (/No handler registered for 'desktop:workspace:export-chat'/.test(raw)) {
+    return STALE_EXPORT_HANDLER_MESSAGE;
+  }
+  return raw;
+}

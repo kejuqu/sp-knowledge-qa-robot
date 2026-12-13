@@ -2,7 +2,12 @@ import { getTenantUser } from "@/lib/tenant-user";
 import { NextResponse } from "next/server";
 import { result } from "@kqa/db";
 import { getSupabaseServerClient } from "@kqa/auth/next";
-import { streamRagAnswer, detectChatExportIntent, mayRequestChatExport } from "@kqa/ai";
+import {
+  streamRagAnswer,
+  detectChatExportIntent,
+  mayRequestChatExport,
+  streamChatExportDraft,
+} from "@kqa/ai";
 import { getModelConfigForTenant } from "@/lib/model-config";
 
 /**
@@ -51,16 +56,79 @@ export async function POST(request: Request) {
       const intent = await detectChatExportIntent(message, config, request.signal);
       if (intent.wantsExport) {
         const existing = convId
-          ? await result(
-              client.from("messages").select("id").eq("conversation_id", convId).limit(1),
-            )
+          ? intent.instruction
+            ? await result(
+                client
+                  .from("messages")
+                  .select("role, content")
+                  .eq("conversation_id", convId)
+                  .order("created_at"),
+              )
+            : await result(
+                client.from("messages").select("id").eq("conversation_id", convId).limit(1),
+              )
           : [];
         const hasContent = Boolean(existing?.length);
         const encoder = new TextEncoder();
         const metaLine =
           JSON.stringify({ conversationId: convId ?? null, userMessageId: null, exportOnly: true }) + "\n";
+
+        if (hasContent && intent.instruction && convId) {
+          const conversation = await result(
+            client.from("conversations").select("title").eq("id", convId).maybeSingle(),
+          );
+          const draftTitle = intent.title ?? conversation?.title ?? undefined;
+          const stream = new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(encoder.encode(metaLine));
+              try {
+                const draft = await streamChatExportDraft({
+                  messages: existing as Array<{ role: string; content: string }>,
+                  instruction: intent.instruction!,
+                  title: draftTitle,
+                  config,
+                  signal: request.signal,
+                });
+                for await (const chunk of draft) {
+                  request.signal.throwIfAborted();
+                  controller.enqueue(
+                    encoder.encode(JSON.stringify({ type: "export_delta", content: chunk }) + "\n"),
+                  );
+                }
+                controller.enqueue(
+                  encoder.encode(
+                    JSON.stringify({
+                      type: "export_request",
+                      format: intent.format,
+                      title: draftTitle ?? null,
+                      hasDraft: true,
+                    }) + "\n",
+                  ),
+                );
+              } catch (err) {
+                if (!request.signal.aborted) {
+                  console.error("[chat-export-draft] failed:", err);
+                  controller.enqueue(
+                    encoder.encode(
+                      JSON.stringify({ type: "error", message: "整理文档失败，请稍后重试" }) + "\n",
+                    ),
+                  );
+                }
+              } finally {
+                controller.close();
+              }
+            },
+            cancel() {
+              request.signal.throwIfAborted();
+            },
+          });
+          return new Response(stream, {
+            headers: { "Content-Type": "application/x-ndjson; charset=utf-8" },
+          });
+        }
+
         const eventLine = hasContent
-          ? JSON.stringify({ type: "export_request", format: intent.format, title: intent.title ?? null }) + "\n"
+          ? JSON.stringify({ type: "export_request", format: intent.format, title: intent.title ?? null, hasDraft: false }) + "\n"
           : JSON.stringify({ type: "delta", content: "当前会话还没有可导出的内容。" }) + "\n";
         return new Response(
           new ReadableStream<Uint8Array>({

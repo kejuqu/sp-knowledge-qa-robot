@@ -35,6 +35,7 @@ describe("readChatNdjsonStream", () => {
       conversationId: "conv-1",
       format: "pdf",
       title: "考勤说明",
+      hasDraft: false,
     });
     expect(onDelta).not.toHaveBeenCalled();
   });
@@ -52,6 +53,7 @@ describe("readChatNdjsonStream", () => {
       conversationId: "conv-1",
       format: "docx",
       title: undefined,
+      hasDraft: false,
     });
   });
 
@@ -66,6 +68,31 @@ describe("readChatNdjsonStream", () => {
     );
     expect(onDelta).toHaveBeenCalledWith("当前会话还没有可导出的内容。");
     expect(onExportRequest).not.toHaveBeenCalled();
+  });
+
+  it("streams export_delta chunks and passes hasDraft on export_request", async () => {
+    const onExportDelta = vi.fn();
+    const onExportRequest = vi.fn();
+    const payload =
+      '{"conversationId":"conv-1","userMessageId":null,"exportOnly":true}\n' +
+      '{"type":"export_delta","content":"# 考勤QA\\n\\n"}\n' +
+      '{"type":"export_delta","content":"## Q1：考勤"}\n' +
+      '{"type":"export_request","format":"pdf","title":"考勤QA","hasDraft":true}\n';
+
+    await readChatNdjsonStream(streamFromChunks([payload.slice(0, 95), payload.slice(95)]), {
+      onMeta: vi.fn(),
+      onExportDelta,
+      onExportRequest,
+      onDelta: vi.fn(),
+    });
+
+    expect(onExportDelta.mock.calls.map((c) => c[0])).toEqual(["# 考勤QA\n\n", "## Q1：考勤"]);
+    expect(onExportRequest).toHaveBeenCalledWith({
+      conversationId: "conv-1",
+      format: "pdf",
+      title: "考勤QA",
+      hasDraft: true,
+    });
   });
 
   it("streams normal RAG deltas and throws on error events", async () => {

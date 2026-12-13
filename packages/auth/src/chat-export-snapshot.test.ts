@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildExportSnapshot, exportChatWithWorkspace } from "../../../apps/web/src/lib/chat-export";
+import {
+  buildDraftExportSnapshot,
+  buildExportSnapshot,
+  exportChatWithWorkspace,
+  formatChatExportError,
+} from "../../../apps/web/src/lib/chat-export";
 
 const messages = [
   { id: "u1", role: "user" as const, content: "  考勤制度是怎样的？  " },
@@ -65,6 +70,27 @@ describe("buildExportSnapshot", () => {
   });
 });
 
+describe("buildDraftExportSnapshot", () => {
+  it("wraps the AI markdown draft as an assistant message with deduplicated citations", () => {
+    const duplicated = [...messages, { ...messages[1], id: "a1-copy" }];
+    const snapshot = buildDraftExportSnapshot("# 考勤QA\n\n## Q1：考勤是怎样的？\n**A：**每天工作8小时。", duplicated, {
+      includeCitations: true,
+      fallbackTitle: "考勤QA",
+    });
+    expect(snapshot.title).toBe("考勤QA");
+    expect(snapshot.messages).toHaveLength(1);
+    expect(snapshot.messages[0].role).toBe("assistant");
+    expect(snapshot.messages[0].content).toContain("## Q1");
+    expect(snapshot.messages[0].citations).toHaveLength(2);
+  });
+
+  it("omits citations when includeCitations is false and falls back to a default title", () => {
+    const snapshot = buildDraftExportSnapshot("正文", [], { includeCitations: false });
+    expect(snapshot.title).toBe("会话导出");
+    expect(snapshot.messages).toEqual([{ role: "assistant", content: "正文", citations: null }]);
+  });
+});
+
 describe("exportChatWithWorkspace", () => {
   const payload = {
     workspaceId: "",
@@ -103,5 +129,23 @@ describe("exportChatWithWorkspace", () => {
     expect(pickWorkspace).not.toHaveBeenCalled();
     expect(exportChat).toHaveBeenCalledWith({ ...payload, workspaceId: "ws-1" });
     expect(outcome.result?.ok).toBe(true);
+  });
+});
+
+describe("formatChatExportError", () => {
+  it("maps a missing Electron export handler to a friendly restart hint", () => {
+    const staleError = new Error(
+      "Error invoking remote method 'desktop:workspace:export-chat': Error: No handler registered for 'desktop:workspace:export-chat'",
+    );
+    expect(formatChatExportError(staleError)).toBe(
+      "桌面客户端尚未加载导出功能，请完全退出（Cmd+Q）并重新启动客户端后重试。",
+    );
+  });
+
+  it("keeps ordinary error messages unchanged", () => {
+    expect(formatChatExportError(new Error("目标工作目录不存在或已被删除"))).toBe(
+      "目标工作目录不存在或已被删除",
+    );
+    expect(formatChatExportError("boom")).toBe("boom");
   });
 });

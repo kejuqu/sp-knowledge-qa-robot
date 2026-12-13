@@ -155,6 +155,7 @@ function ChatContent() {
     conversationId: string | null;
     format: DesktopChatExportFormat;
     title?: string;
+    draft?: string;
   } | null>(null);
   const [exportDialog, setExportDialog] = useState<{
     open: boolean;
@@ -162,6 +163,7 @@ function ChatContent() {
     answerId?: string;
     format?: DesktopChatExportFormat;
     title?: string;
+    draft?: string;
   }>({ open: false, conversationId: null });
   const [exportCardOwner, setExportCardOwner] = useState(activeConversationId);
   if (exportCardOwner !== activeConversationId) {
@@ -306,6 +308,7 @@ function ChatContent() {
       }
       let exportOnly = false;
       let answer = "";
+      let exportDraft = "";
       await readChatNdjsonStream(res.body, {
         errorFallbackMessage: t("发送失败，请稍后重试"),
         onMeta: (meta) => {
@@ -343,11 +346,17 @@ function ChatContent() {
             setActiveConversation(metaConvId);
           }
         },
+        onExportDelta: (chunk) => {
+          exportDraft += chunk;
+          answer += chunk;
+          setLiveAnswer(answer);
+        },
         onExportRequest: (event) => {
           setExportCard({
             conversationId: event.conversationId,
             format: event.format,
             title: event.title,
+            draft: event.hasDraft && exportDraft.trim() ? exportDraft : undefined,
           });
         },
         onDelta: (chunk) => {
@@ -532,12 +541,14 @@ function ChatContent() {
                 <ChatExportCard
                   format={exportCard.format}
                   title={exportCard.title}
+                  draft={exportCard.draft}
                   onOpenDialog={() => {
                     setExportDialog({
                       open: true,
                       conversationId: exportCard.conversationId,
                       format: exportCard.format,
                       title: exportCard.title,
+                      draft: exportCard.draft,
                     });
                     setExportCard(null);
                   }}
@@ -708,6 +719,7 @@ function ChatContent() {
           initialAnswerId={exportDialog.answerId}
           initialFormat={exportDialog.format}
           initialTitle={exportDialog.title}
+          draft={exportDialog.draft}
         />
       </div>
     </div>

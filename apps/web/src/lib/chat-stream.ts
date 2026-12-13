@@ -10,6 +10,7 @@ export interface ChatExportRequestEvent {
   conversationId: string | null;
   format: DesktopChatExportFormat;
   title?: string;
+  hasDraft?: boolean;
 }
 
 /** Parse the chat NDJSON stream, handling meta and event lines coalesced in a single chunk. */
@@ -19,6 +20,7 @@ export async function readChatNdjsonStream(
     onMeta: (meta: ChatStreamMeta) => void;
     onDelta: (content: string) => void;
     onExportRequest: (event: ChatExportRequestEvent) => void;
+    onExportDelta?: (content: string) => void;
     errorFallbackMessage?: string;
   },
 ): Promise<void> {
@@ -61,15 +63,20 @@ export async function readChatNdjsonStream(
           message?: string;
           format?: DesktopChatExportFormat;
           title?: string;
+          hasDraft?: boolean;
         };
         if (event.type === "error") {
           throw new Error(event.message || handlers.errorFallbackMessage || "发送失败，请稍后重试");
+        }
+        if (event.type === "export_delta") {
+          handlers.onExportDelta?.(event.content ?? "");
         }
         if (event.type === "export_request") {
           handlers.onExportRequest({
             conversationId: currentConversationId,
             format: event.format ?? "docx",
             title: event.title,
+            hasDraft: event.hasDraft === true,
           });
         }
         if (event.type === "delta") {
