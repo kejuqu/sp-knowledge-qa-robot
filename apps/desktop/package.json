@@ -18,5 +18,10 @@
     "electron-builder": "^26.18.0",
     "typescript": "^5.8.0",
     "vitest": "^5.0.5"
+  },
+  "dependencies": {
+    "docx": "^9.16.2",
+    "exceljs": "^4.4.0",
+    "marked": "^12.0.2"
   }
 }
