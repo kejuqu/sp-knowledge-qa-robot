@@ -14,6 +14,9 @@ describe("renderLoginHtml", () => {
     expect(html).toContain("openBrowserLogin");
     expect(html).toContain('id="login-status"');
     expect(html).toContain('id="copy-login-link"');
+    expect(html).toContain('id="copy-tooltip"');
+    expect(html).toContain("已复制成功");
+    expect(html).toContain("navigator.clipboard.writeText");
     expect(html).toContain(
       "http://auth.lvh.me:3001/signin?client=desktop&next=%2Fdocuments%3Ftab%3Dshared",
     );

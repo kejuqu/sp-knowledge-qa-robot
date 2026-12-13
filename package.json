@@ -4,6 +4,8 @@
   "packageManager": "pnpm@11.0.9",
   "scripts": {
     "dev": "turbo run dev",
+    "dev_desktop": "pnpm --filter @kqa/desktop dev",
+    "dev_desktop_online": "pnpm --filter @kqa/desktop dev:online",
     "build": "turbo run build",
     "lint": "eslint .",
     "typecheck": "turbo run typecheck",

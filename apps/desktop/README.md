@@ -18,7 +18,7 @@ pnpm --filter @kqa/desktop dev:online
 
 ## Deep Link
 
-应用通过 `app.setAsDefaultProtocolClient("kqa")` 注册 `kqa://` 协议（macOS 打包后通过 Info.plist 注册，开发模式下 macOS 对未打包应用的协议注册有限制）。
+应用通过 `app.setAsDefaultProtocolClient("kqa")` 注册 `kqa://` 协议。macOS 的开发启动脚本会生成并启动带独立 Bundle ID `com.kqa.desktop.dev` 的 Knowledge QA 应用包，首次启动会将该应用包缓存到 `apps/desktop/node_modules/.cache/`。
 
 支持的 Deep Link 形式：
 
@@ -33,22 +33,12 @@ pnpm --filter @kqa/desktop dev:online
 
 未登录时桌面端会显示内置引导页，点击后通过 `shell.openExternal` 打开 `AUTH_APP_URL/signin?client=desktop&next=...`。浏览器登录成功后跳转到 `kqa://auth/callback#...`，由操作系统唤起桌面端。
 
-> [!NOTE]
-> macOS 要求应用包的 `Info.plist` 声明 `CFBundleURLTypes` 才能接管自定义协议；直接用 `electron .` 开发时，默认 Bundle ID 为 `com.github.Electron`，若本机安装了同样沿用默认 Bundle ID 的应用（例如微信开发者工具 `wechatwebdevtools.app`），系统可能把 `kqa://` 路由到该应用。如需在 macOS 本地完整验证浏览器登录回跳，可构建免安装应用包（独立 Bundle ID `com.kqa.desktop`）后启动一次：
->
-> ```bash
-> # 先停掉正在运行的 pnpm --filter @kqa/desktop dev（共用 userData 与单实例锁）
-> cd apps/desktop
-> CSC_IDENTITY_AUTO_DISCOVERY=false pnpm exec electron-builder --dir
-> open "release/mac-arm64/Knowledge QA.app"
-> ```
->
-> 启动时会打印 `[desktop] kqa:// protocol registered: true` 并将 `kqa://` 默认处理器切换为 Knowledge QA。国内网络下载 Electron 超时时可加 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`。若后台存在无头浏览器进程导致点击后未弹出窗口，可点登录页下方的“复制登录链接手动打开”。
+如果正在运行旧的 `electron .` 进程，先退出它，再使用 `pnpm dev_desktop` 或 `pnpm dev_desktop_online` 启动。浏览器弹出应用选择确认时，应用名称应为 Knowledge QA。
 
-手动验证（已安装并打包/注册协议后）：
+启动后可用以下命令验证协议：
 
 ```bash
-# 未登录时触发：窗口聚焦并进入 /signin?next=%2Fchat，登录成功后自动进入 /chat
+# 未登录时显示桌面登录引导，登录成功后进入 /chat
 open "kqa://chat"
 ```
 
