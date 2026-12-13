@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { buildExportSnapshot } from "../../../apps/web/src/lib/chat-export";
+import { describe, expect, it, vi } from "vitest";
+import { buildExportSnapshot, exportChatWithWorkspace } from "../../../apps/web/src/lib/chat-export";
 
 const messages = [
   { id: "u1", role: "user" as const, content: "  考勤制度是怎样的？  " },
@@ -62,5 +62,46 @@ describe("buildExportSnapshot", () => {
   it("strips citations when includeCitations is false", () => {
     const snapshot = buildExportSnapshot(messages, { scope: "conversation", includeCitations: false });
     expect(snapshot.messages.every((m) => !m.citations)).toBe(true);
+  });
+});
+
+describe("exportChatWithWorkspace", () => {
+  const payload = {
+    workspaceId: "",
+    format: "docx" as const,
+    fileName: "report",
+    title: "报告",
+    messages: [{ role: "user" as const, content: "你好", citations: null }],
+    includeCitations: true,
+  };
+
+  it("picks a folder when no workspace exists and continues the export immediately", async () => {
+    const pickWorkspace = vi.fn(async () => ({ id: "ws-new", name: "docs", path: "/docs", addedAt: "2026-12-13" }));
+    const exportChat = vi.fn(async () => ({ ok: true as const, filePath: "/docs/chat-exports/report.docx", fileName: "report.docx" }));
+    const outcome = await exportChatWithWorkspace({ pickWorkspace, exportChat }, payload);
+    expect(outcome.cancelled).toBe(false);
+    expect(outcome.pickedWorkspace?.id).toBe("ws-new");
+    expect(exportChat).toHaveBeenCalledWith({ ...payload, workspaceId: "ws-new" });
+    expect(outcome.result?.ok).toBe(true);
+  });
+
+  it("stops cleanly when the folder picker is cancelled", async () => {
+    const pickWorkspace = vi.fn(async () => null);
+    const exportChat = vi.fn();
+    const outcome = await exportChatWithWorkspace({ pickWorkspace, exportChat }, payload);
+    expect(outcome).toEqual({ cancelled: true });
+    expect(exportChat).not.toHaveBeenCalled();
+  });
+
+  it("uses the existing workspaceId without opening the picker", async () => {
+    const pickWorkspace = vi.fn();
+    const exportChat = vi.fn(async () => ({ ok: true as const, filePath: "/a", fileName: "a.docx" }));
+    const outcome = await exportChatWithWorkspace(
+      { pickWorkspace, exportChat },
+      { ...payload, workspaceId: "ws-1" },
+    );
+    expect(pickWorkspace).not.toHaveBeenCalled();
+    expect(exportChat).toHaveBeenCalledWith({ ...payload, workspaceId: "ws-1" });
+    expect(outcome.result?.ok).toBe(true);
   });
 });

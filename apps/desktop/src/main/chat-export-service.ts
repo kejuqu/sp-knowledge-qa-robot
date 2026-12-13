@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { shell } from "electron";
 import {
   buildDocx,
@@ -18,6 +19,26 @@ export const MAX_EXPORT_MESSAGE_CHARS = 100_000;
 export const MAX_EXPORT_TOTAL_CHARS = 5_000_000;
 
 const VALID_FORMATS = new Set<ChatExportFormat>(["docx", "pdf", "md", "txt", "html", "xlsx"]);
+const MAX_CITATIONS_PER_MESSAGE = 50;
+
+/** Verify the workspace root exists and chat-exports is a real directory directly inside it (never a symlink). */
+function ensureVerifiedExportDir(rootPath: string): string {
+  const rootStat = fs.lstatSync(rootPath);
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+    throw new Error("工作目录不存在，请重新添加");
+  }
+  const realRoot = fs.realpathSync(rootPath);
+  const dir = path.join(realRoot, "chat-exports");
+  if (fs.existsSync(dir)) {
+    const dirStat = fs.lstatSync(dir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory() || fs.realpathSync(dir) !== dir) {
+      throw new Error("导出目录无效（不能是符号链接）");
+    }
+  } else {
+    fs.mkdirSync(dir);
+  }
+  return dir;
+}
 
 const FORMAT_EXTENSIONS: Record<ChatExportFormat, string> = {
   docx: ".docx",
@@ -84,6 +105,29 @@ export function validateChatExportPayload(
     }
     if (message.content.length > MAX_EXPORT_MESSAGE_CHARS) return "单条消息内容过长，无法导出";
     totalChars += message.content.length;
+    if (message.citations != null) {
+      if (
+        !Array.isArray(message.citations) ||
+        message.citations.length > MAX_CITATIONS_PER_MESSAGE
+      ) {
+        return "引用来源格式无效或数量过多";
+      }
+      for (const citation of message.citations) {
+        if (
+          !citation ||
+          typeof citation !== "object" ||
+          typeof citation.documentId !== "string" ||
+          citation.documentId.length > 100 ||
+          typeof citation.filename !== "string" ||
+          citation.filename.length > 500 ||
+          typeof citation.content !== "string" ||
+          citation.content.length > MAX_EXPORT_MESSAGE_CHARS
+        ) {
+          return "引用来源内容无效或过长";
+        }
+        totalChars += citation.filename.length + citation.content.length;
+      }
+    }
     if (totalChars > MAX_EXPORT_TOTAL_CHARS) return "会话内容过大，无法导出";
   }
   return null;
@@ -121,16 +165,12 @@ export function createChatExportService(options: {
   return {
     async exportChat(payload: ChatExportPayload): Promise<ChatExportResult> {
       const workspace = store.list().find((w) => w.id === payload?.workspaceId);
+      const rootExists = Boolean(workspace && fs.existsSync(workspace.path));
       const validationError = validateChatExportPayload(payload, {
-        workspaceExists: Boolean(workspace),
+        workspaceExists: rootExists,
       });
       if (validationError || !workspace) {
-        return { ok: false, error: validationError ?? "工作目录不存在" };
-      }
-
-      const dir = path.resolve(workspace.path, "chat-exports");
-      if (!dir.startsWith(path.resolve(workspace.path) + path.sep)) {
-        return { ok: false, error: "无效的导出目录" };
+        return { ok: false, error: validationError ?? "工作目录不存在，请重新添加" };
       }
 
       const ext = FORMAT_EXTENSIONS[payload.format];
@@ -143,15 +183,27 @@ export function createChatExportService(options: {
       };
 
       let tempPath = "";
+      let fd: number | null = null;
       try {
         const bytes = await renderExportBytes(doc, payload.format, printPdf);
-        fs.mkdirSync(dir, { recursive: true });
+        const dir = ensureVerifiedExportDir(workspace.path);
         const targetPath = allocateExportPath(dir, fileName);
-        tempPath = `${targetPath}.kqa-tmp`;
-        fs.writeFileSync(tempPath, bytes);
+        // Unique exclusive temp file ("wx" fails on any pre-existing file/symlink) + atomic rename.
+        tempPath = path.join(dir, `.${path.basename(targetPath)}.${randomUUID()}.kqa-tmp`);
+        fd = fs.openSync(tempPath, "wx", 0o600);
+        fs.writeFileSync(fd, bytes);
+        fs.closeSync(fd);
+        fd = null;
         fs.renameSync(tempPath, targetPath);
         return { ok: true, filePath: targetPath, fileName: path.basename(targetPath) };
       } catch (error) {
+        if (fd !== null) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            // ignore close failure
+          }
+        }
         if (tempPath && fs.existsSync(tempPath)) {
           try {
             fs.unlinkSync(tempPath);
@@ -165,10 +217,11 @@ export function createChatExportService(options: {
 
     async openExportDir(workspaceId: string): Promise<{ ok: boolean; error?: string }> {
       const workspace = store.list().find((w) => w.id === workspaceId);
-      if (!workspace) return { ok: false, error: "工作目录不存在" };
+      if (!workspace || !fs.existsSync(workspace.path)) {
+        return { ok: false, error: "工作目录不存在，请重新添加" };
+      }
       try {
-        const dir = path.join(workspace.path, "chat-exports");
-        fs.mkdirSync(dir, { recursive: true });
+        const dir = ensureVerifiedExportDir(workspace.path);
         const error = await openPath(dir);
         return error ? { ok: false, error } : { ok: true };
       } catch (error) {

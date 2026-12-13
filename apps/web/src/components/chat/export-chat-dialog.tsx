@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useI18n } from "@kqa/i18n";
 import { Button } from "@kqa/ui/components/button";
 import { Checkbox } from "@kqa/ui/components/checkbox";
@@ -18,7 +18,7 @@ import { Label } from "@kqa/ui/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@kqa/ui/components/select";
 import { CheckCircle2, FolderOpen, Loader2 } from "lucide-react";
 import { getDesktopBridge } from "@/lib/use-desktop";
-import { buildExportSnapshot, type ExportScope } from "@/lib/chat-export";
+import { buildExportSnapshot, exportChatWithWorkspace, type ExportScope } from "@/lib/chat-export";
 import type {
   DesktopChatExportFormat,
   DesktopWorkspace,
@@ -69,7 +69,6 @@ export function ExportOptionsForm({
   workspaces,
   exporting,
   onSubmit,
-  onPickWorkspace,
 }: {
   initialFormat?: DesktopChatExportFormat;
   initialFileName: string;
@@ -77,29 +76,17 @@ export function ExportOptionsForm({
   workspaces: DesktopWorkspace[];
   exporting: boolean;
   onSubmit: (values: ExportFormValues) => void;
-  onPickWorkspace: () => Promise<void>;
 }) {
   const { t } = useI18n();
   const [format, setFormat] = useState<DesktopChatExportFormat>(initialFormat);
-  const [scope, setScope] = useState<ExportScope>(initialAnswerId ? "answer" : "conversation");
+  const [scope, setScope] = useState<ExportScope>("conversation");
   const [includeCitations, setIncludeCitations] = useState(true);
   const [workspaceId, setWorkspaceId] = useState(workspaces[0]?.id ?? "");
   const [fileName, setFileName] = useState(stripExportExtension(initialFileName));
-  const [picking, setPicking] = useState(false);
 
   useEffect(() => {
     if (!workspaceId && workspaces[0]?.id) setWorkspaceId(workspaces[0].id);
   }, [workspaceId, workspaces]);
-
-  async function handlePick() {
-    if (picking || exporting) return;
-    setPicking(true);
-    try {
-      await onPickWorkspace();
-    } finally {
-      setPicking(false);
-    }
-  }
 
   return (
     <div className="space-y-4 py-2">
@@ -178,15 +165,9 @@ export function ExportOptionsForm({
       </label>
 
       <DialogFooter className="pt-2">
-        {workspaces.length === 0 ? (
-          <Button type="button" variant="outline" onClick={() => void handlePick()} disabled={exporting || picking}>
-            {picking && <Loader2 data-icon="inline-start" className="animate-spin" />}
-            {t("选择工作目录")}
-          </Button>
-        ) : null}
         <Button
           type="button"
-          disabled={exporting || picking || !fileName.trim() || workspaces.length === 0}
+          disabled={exporting || !fileName.trim()}
           onClick={() =>
             onSubmit({
               workspaceId,
@@ -222,7 +203,6 @@ export function ExportChatDialog({
 }) {
   const { t } = useI18n();
   const bridge = getDesktopBridge();
-  const queryClient = useQueryClient();
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<{ fileName: string; filePath: string; workspaceId: string } | null>(null);
@@ -269,20 +249,33 @@ export function ExportChatDialog({
     setExporting(true);
     setError("");
     try {
-      const result = await bridge.workspaces.exportChat({
-        workspaceId: values.workspaceId,
-        format: values.format,
-        fileName: values.fileName,
-        title: initialTitle?.trim() || snapshot.title,
-        messages: snapshot.messages,
-        includeCitations: values.includeCitations,
-      });
+      const outcome = await exportChatWithWorkspace(
+        {
+          pickWorkspace: async () => {
+            const picked = await bridge.workspaces.pick();
+            if (picked) {
+              setWorkspaces((prev) => (prev.some((w) => w.id === picked.id) ? prev : [...prev, picked]));
+            }
+            return picked;
+          },
+          exportChat: (payload) => bridge.workspaces.exportChat(payload),
+        },
+        {
+          workspaceId: values.workspaceId,
+          format: values.format,
+          fileName: values.fileName,
+          title: initialTitle?.trim() || snapshot.title,
+          messages: snapshot.messages,
+          includeCitations: values.includeCitations,
+        },
+      );
+      if (outcome.cancelled) return;
+      const result = outcome.result!;
       if (!result.ok) {
         setError(result.error);
         return;
       }
-      setSaved({ fileName: result.fileName, filePath: result.filePath, workspaceId: values.workspaceId });
-      void queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });
+      setSaved({ fileName: result.fileName, filePath: result.filePath, workspaceId: outcome.pickedWorkspace?.id ?? values.workspaceId });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -339,10 +332,6 @@ export function ExportChatDialog({
                 workspaces={workspaces}
                 exporting={exporting}
                 onSubmit={(values) => void handleSubmit(values)}
-                onPickWorkspace={async () => {
-                  const picked = await bridge?.workspaces.pick();
-                  if (picked) setWorkspaces((prev) => (prev.some((w) => w.id === picked.id) ? prev : [...prev, picked]));
-                }}
               />
             )}
           </>

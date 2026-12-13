@@ -137,6 +137,23 @@ describe("POST /api/chat desktop export intent", () => {
     expect(events).toEqual([{ type: "delta", content: "RAG 回答" }]);
   });
 
+  it("fails open to normal RAG when the export intent classifier rejects", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    state.detectMock.mockRejectedValue(new Error("provider jsonMode unsupported"));
+    try {
+      const res = await POST(
+        makeRequest({ client: "desktop", conversationId: conv, message: "如何导出报表？" }),
+      );
+      const { events } = await readNdjson(res);
+      expect(res.status).toBe(200);
+      expect(state.ragMock).toHaveBeenCalledTimes(1);
+      expect(events).toEqual([{ type: "delta", content: "RAG 回答" }]);
+      expect(state.operations.filter((o) => o.table === "messages" && o.op === "insert")).toHaveLength(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it("returns export_request without persisting the command or calling RAG", async () => {
     state.detectMock.mockResolvedValue({ wantsExport: true, format: "pdf", title: "考勤说明" });
     const res = await POST(

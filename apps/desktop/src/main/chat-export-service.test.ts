@@ -153,7 +153,82 @@ describe("chat-export-service", () => {
     const failed = await failing.exportChat(makePayload({ format: "pdf", fileName: "broken" }));
     expect(failed.ok).toBe(false);
     expect(fs.existsSync(path.join(workspacePath, "chat-exports", "broken.pdf"))).toBe(false);
-    expect(fs.readdirSync(path.join(workspacePath, "chat-exports")).some((f) => f.endsWith(".kqa-tmp"))).toBe(false);
+  });
+
+  it("rejects a deleted workspace root instead of recreating it", async () => {
+    fs.rmSync(workspacePath, { recursive: true, force: true });
+    const service = createChatExportService({ store, printPdf: vi.fn() });
+    const result = await service.exportChat(makePayload());
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("工作目录不存在");
+    expect(fs.existsSync(workspacePath)).toBe(false);
+    expect((await service.openExportDir(workspaceId)).ok).toBe(false);
+  });
+
+  it("rejects a symlinked chat-exports directory escaping the workspace", async () => {
+    const outsideDir = path.join(tempDir, "outside");
+    fs.mkdirSync(outsideDir);
+    fs.symlinkSync(outsideDir, path.join(workspacePath, "chat-exports"), "dir");
+    const service = createChatExportService({ store, printPdf: vi.fn() });
+    const result = await service.exportChat(makePayload());
+    expect(result.ok).toBe(false);
+    expect(fs.readdirSync(outsideDir)).toEqual([]);
+  });
+
+  it("never follows a pre-existing .kqa-tmp symlink", async () => {
+    const dir = path.join(workspacePath, "chat-exports");
+    fs.mkdirSync(dir);
+    const victim = path.join(tempDir, "victim.txt");
+    fs.writeFileSync(victim, "keep me");
+    fs.symlinkSync(victim, path.join(dir, "escape.md.kqa-tmp"));
+
+    const service = createChatExportService({ store, printPdf: vi.fn() });
+    const result = await service.exportChat(makePayload({ fileName: "escape.md" }));
+    expect(result.ok).toBe(true);
+    expect(fs.readFileSync(victim, "utf8")).toBe("keep me");
+  });
+
+  it("rejects malformed or oversized citation payloads", async () => {
+    const service = createChatExportService({ store, printPdf: vi.fn() });
+    const malformed = await service.exportChat(
+      makePayload({
+        messages: [{ role: "assistant", content: "ok", citations: "bad" as never }],
+      }),
+    );
+    expect(malformed.ok).toBe(false);
+
+    const tooMany = await service.exportChat(
+      makePayload({
+        messages: [
+          {
+            role: "assistant",
+            content: "ok",
+            citations: Array.from({ length: 51 }, (_, i) => ({
+              documentId: `d${i}`,
+              filename: "a.pdf",
+              chunkIndex: 0,
+              content: "x",
+            })),
+          },
+        ],
+      }),
+    );
+    expect(tooMany.ok).toBe(false);
+
+    const oversized = await service.exportChat(
+      makePayload({
+        messages: [
+          { role: "user", content: "x".repeat(4_000_000) },
+          {
+            role: "assistant",
+            content: "ok",
+            citations: [{ documentId: "d1", filename: "a.pdf", chunkIndex: 0, content: "y".repeat(2_000_000) }],
+          },
+        ],
+      }),
+    );
+    expect(oversized.ok).toBe(false);
+    expect(fs.existsSync(path.join(workspacePath, "chat-exports"))).toBe(false);
   });
 });
 

@@ -44,32 +44,38 @@ export async function POST(request: Request) {
   }
 
   // 桌面端导出意图：不落库导出指令、不触发 RAG，直接返回 export_request 由前端弹确认卡片。
+  // 意图模型超时或不支持结构化输出时降级为普通 RAG 问答，不影响正常聊天。
   if (!editMessageId && clientKind === "desktop" && mayRequestChatExport(message)) {
-    const config = await getModelConfigForTenant(user.tenantId);
-    const intent = await detectChatExportIntent(message, config, request.signal);
-    if (intent.wantsExport) {
-      const existing = convId
-        ? await result(
-            client.from("messages").select("id").eq("conversation_id", convId).limit(1),
-          )
-        : [];
-      const hasContent = Boolean(existing?.length);
-      const encoder = new TextEncoder();
-      const metaLine =
-        JSON.stringify({ conversationId: convId ?? null, userMessageId: null, exportOnly: true }) + "\n";
-      const eventLine = hasContent
-        ? JSON.stringify({ type: "export_request", format: intent.format, title: intent.title ?? null }) + "\n"
-        : JSON.stringify({ type: "delta", content: "当前会话还没有可导出的内容。" }) + "\n";
-      return new Response(
-        new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(encoder.encode(metaLine));
-            controller.enqueue(encoder.encode(eventLine));
-            controller.close();
-          },
-        }),
-        { headers: { "Content-Type": "application/x-ndjson; charset=utf-8" } },
-      );
+    try {
+      const config = await getModelConfigForTenant(user.tenantId);
+      const intent = await detectChatExportIntent(message, config, request.signal);
+      if (intent.wantsExport) {
+        const existing = convId
+          ? await result(
+              client.from("messages").select("id").eq("conversation_id", convId).limit(1),
+            )
+          : [];
+        const hasContent = Boolean(existing?.length);
+        const encoder = new TextEncoder();
+        const metaLine =
+          JSON.stringify({ conversationId: convId ?? null, userMessageId: null, exportOnly: true }) + "\n";
+        const eventLine = hasContent
+          ? JSON.stringify({ type: "export_request", format: intent.format, title: intent.title ?? null }) + "\n"
+          : JSON.stringify({ type: "delta", content: "当前会话还没有可导出的内容。" }) + "\n";
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode(metaLine));
+              controller.enqueue(encoder.encode(eventLine));
+              controller.close();
+            },
+          }),
+          { headers: { "Content-Type": "application/x-ndjson; charset=utf-8" } },
+        );
+      }
+    } catch (err) {
+      if (request.signal.aborted) throw err;
+      console.warn("[chat-export-intent] classification failed, falling back to RAG:", err);
     }
   }
   if (!convId) {

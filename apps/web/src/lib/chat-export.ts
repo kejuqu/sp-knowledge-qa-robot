@@ -1,6 +1,8 @@
 import type {
-  DesktopChatExportCitation,
   DesktopChatExportMessage,
+  DesktopChatExportPayload,
+  DesktopChatExportResult,
+  DesktopWorkspace,
 } from "../types/desktop";
 
 export type ExportScope = "conversation" | "answer";
@@ -65,4 +67,28 @@ export function buildExportSnapshot(
     title: deriveTitle(messages),
     messages: messages.map((m) => toExportMessage(m, options.includeCitations)),
   };
+}
+
+/** When no workspace is selected, prompt for a folder and immediately continue the export. */
+export async function exportChatWithWorkspace(
+  bridge: {
+    pickWorkspace: () => Promise<DesktopWorkspace | null>;
+    exportChat: (payload: DesktopChatExportPayload) => Promise<DesktopChatExportResult>;
+  },
+  payload: DesktopChatExportPayload,
+): Promise<{
+  cancelled: boolean;
+  pickedWorkspace?: DesktopWorkspace;
+  result?: DesktopChatExportResult;
+}> {
+  let workspaceId = payload.workspaceId;
+  let pickedWorkspace: DesktopWorkspace | undefined;
+  if (!workspaceId) {
+    const picked = await bridge.pickWorkspace();
+    if (!picked) return { cancelled: true };
+    workspaceId = picked.id;
+    pickedWorkspace = picked;
+  }
+  const result = await bridge.exportChat({ ...payload, workspaceId });
+  return { cancelled: false, pickedWorkspace, result };
 }

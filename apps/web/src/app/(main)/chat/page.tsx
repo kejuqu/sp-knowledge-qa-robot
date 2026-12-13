@@ -1,4 +1,5 @@
 "use client";
+/* eslint-disable react-hooks/refs -- renderIds/liveRenderId intentionally keep optimistic message keys stable during render across server reconciliation. */
 import { useI18n } from "@kqa/i18n";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -46,6 +47,7 @@ import { cn } from "@kqa/ui/lib/utils";
 import { getDesktopBridge, useIsDesktop } from "@/lib/use-desktop";
 import { ExportChatDialog } from "@/components/chat/export-chat-dialog";
 import { ChatExportCard } from "@/components/chat/chat-export-card";
+import { readChatNdjsonStream } from "@/lib/chat-stream";
 import type { DesktopChatExportFormat } from "@/types/desktop";
 interface Message {
   id: string;
@@ -97,9 +99,6 @@ function ChatContent() {
     setActiveConversation(activeConversationId);
   }, [activeConversationId, setActiveConversation]);
   // 切换会话时收起文档预览面板
-  useEffect(() => {
-    setActiveCitations(null);
-  }, [activeConversationId]);
   function openCitationPanel(citations: CitationChunk[], documentId: string) {
     setActiveCitations((previous) => ({
       citations,
@@ -169,6 +168,9 @@ function ChatContent() {
     setExportCardOwner(activeConversationId);
     setExportCard(null);
   }
+  useEffect(() => {
+    setActiveCitations(null);
+  }, [activeConversationId]);
   const [panelWidth, setPanelWidth] = useState(readStoredPanelWidth);
   const formRef = useRef<HTMLFormElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -302,34 +304,18 @@ function ChatContent() {
         const data = await res.json().catch(() => null);
         throw new Error(data?.error ?? t("发送失败，请稍后重试"));
       }
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let metaParsed = false;
       let exportOnly = false;
       let answer = "";
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        // 第一个换行符之前是服务端发的 JSON 元信息（conversationId + userMessageId）。
-        if (!metaParsed) {
-          const idx = buffer.indexOf("\n");
-          if (idx === -1) continue;
-          const meta = JSON.parse(buffer.slice(0, idx)) as {
-            conversationId: string | null;
-            userMessageId: string | null;
-            exportOnly?: boolean;
-          };
-          buffer = buffer.slice(idx + 1);
-          metaParsed = true;
+      await readChatNdjsonStream(res.body, {
+        errorFallbackMessage: t("发送失败，请稍后重试"),
+        onMeta: (meta) => {
           exportOnly = meta.exportOnly === true;
           if (exportOnly) {
             // 导出指令未落库：仅移除乐观用户气泡并渲染导出确认卡片。
             setPendingMessages((current) => current.filter((pending) => pending.id !== pendingId));
-            continue;
+            return;
           }
-          if (!meta.conversationId || !meta.userMessageId) continue;
+          if (!meta.conversationId || !meta.userMessageId) return;
           const metaConvId = meta.conversationId;
           const metaUserMessageId = meta.userMessageId;
           resolvedConversationId = metaConvId;
@@ -356,33 +342,19 @@ function ChatContent() {
             );
             setActiveConversation(metaConvId);
           }
-        }
-        let newline: number;
-        while ((newline = buffer.indexOf("\n")) !== -1) {
-          const line = buffer.slice(0, newline);
-          buffer = buffer.slice(newline + 1);
-          if (!line.trim()) continue;
-          const event = JSON.parse(line) as {
-            type: string;
-            content?: string;
-            message?: string;
-            format?: DesktopChatExportFormat;
-            title?: string;
-          };
-          if (event.type === "error") throw new Error(event.message || t("发送失败，请稍后重试"));
-          if (event.type === "export_request") {
-            setExportCard({
-              conversationId: resolvedConversationId,
-              format: event.format ?? "docx",
-              title: event.title,
-            });
-          }
-          if (event.type === "delta") {
-            answer += event.content ?? "";
-            setLiveAnswer(answer);
-          }
-        }
-      }
+        },
+        onExportRequest: (event) => {
+          setExportCard({
+            conversationId: event.conversationId,
+            format: event.format,
+            title: event.title,
+          });
+        },
+        onDelta: (chunk) => {
+          answer += chunk;
+          setLiveAnswer(answer);
+        },
+      });
       if (resolvedConversationId && !exportOnly) {
         // 等历史记录已落库并重新取得后再移除占位，消息区不会在请求末尾闪空。
         await queryClient.invalidateQueries({
