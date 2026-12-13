@@ -26,6 +26,7 @@ import {
   Copy,
   FileText,
   Plus,
+  Save,
   Sparkles,
   User as UserIcon,
 } from "lucide-react";
@@ -42,6 +43,10 @@ import { ACCEPT_STRING, useDocumentUpload } from "@/components/documents/use-doc
 import { useChatStore } from "@/stores/chat-store";
 import { useSidebar } from "@kqa/ui/components/sidebar";
 import { cn } from "@kqa/ui/lib/utils";
+import { getDesktopBridge, useIsDesktop } from "@/lib/use-desktop";
+import { ExportChatDialog } from "@/components/chat/export-chat-dialog";
+import { ChatExportCard } from "@/components/chat/chat-export-card";
+import type { DesktopChatExportFormat } from "@/types/desktop";
 interface Message {
   id: string;
   role: "user" | "assistant";
@@ -146,6 +151,24 @@ function ChatContent() {
   const [selectedModel, setSelectedModel] = useState("");
   const [selectedKnowledgeBaseIds, setSelectedKnowledgeBaseIds] = useState<string[]>([]);
   const [activeCitations, setActiveCitations] = useState<ActiveCitation | null>(null);
+  const isDesktop = useIsDesktop();
+  const [exportCard, setExportCard] = useState<{
+    conversationId: string | null;
+    format: DesktopChatExportFormat;
+    title?: string;
+  } | null>(null);
+  const [exportDialog, setExportDialog] = useState<{
+    open: boolean;
+    conversationId: string | null;
+    answerId?: string;
+    format?: DesktopChatExportFormat;
+    title?: string;
+  }>({ open: false, conversationId: null });
+  const [exportCardOwner, setExportCardOwner] = useState(activeConversationId);
+  if (exportCardOwner !== activeConversationId) {
+    setExportCardOwner(activeConversationId);
+    setExportCard(null);
+  }
   const [panelWidth, setPanelWidth] = useState(readStoredPanelWidth);
   const formRef = useRef<HTMLFormElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -270,6 +293,7 @@ function ChatContent() {
           editMessageId,
           conversationId: requestConversationId,
           message,
+          client: getDesktopBridge() ? "desktop" : undefined,
           // 未指定文档时省略筛选，检索全部可访问知识；空数组会让后端跳过召回。
           documentIds: selectedKnowledgeBaseIds.length ? selectedKnowledgeBaseIds : undefined,
         }),
@@ -282,6 +306,7 @@ function ChatContent() {
       const decoder = new TextDecoder();
       let buffer = "";
       let metaParsed = false;
+      let exportOnly = false;
       let answer = "";
       for (;;) {
         const { done, value } = await reader.read();
@@ -292,23 +317,33 @@ function ChatContent() {
           const idx = buffer.indexOf("\n");
           if (idx === -1) continue;
           const meta = JSON.parse(buffer.slice(0, idx)) as {
-            conversationId: string;
-            userMessageId: string;
+            conversationId: string | null;
+            userMessageId: string | null;
+            exportOnly?: boolean;
           };
           buffer = buffer.slice(idx + 1);
           metaParsed = true;
-          resolvedConversationId = meta.conversationId;
-          resolvedUserMessageId = meta.userMessageId;
-          if (!editMessageId) renderIds.current.set(meta.userMessageId, pendingId);
+          exportOnly = meta.exportOnly === true;
+          if (exportOnly) {
+            // 导出指令未落库：仅移除乐观用户气泡并渲染导出确认卡片。
+            setPendingMessages((current) => current.filter((pending) => pending.id !== pendingId));
+            continue;
+          }
+          if (!meta.conversationId || !meta.userMessageId) continue;
+          const metaConvId = meta.conversationId;
+          const metaUserMessageId = meta.userMessageId;
+          resolvedConversationId = metaConvId;
+          resolvedUserMessageId = metaUserMessageId;
+          if (!editMessageId) renderIds.current.set(metaUserMessageId, pendingId);
           if (editMessageId)
-            void queryClient.invalidateQueries({ queryKey: ["messages", meta.conversationId] });
+            void queryClient.invalidateQueries({ queryKey: ["messages", metaConvId] });
           setPendingMessages((current) =>
             current.map((pending) =>
               pending.id === pendingId
                 ? {
                     ...pending,
-                    conversationId: meta.conversationId,
-                    serverMessageId: meta.userMessageId,
+                    conversationId: metaConvId,
+                    serverMessageId: metaUserMessageId,
                   }
                 : pending,
             ),
@@ -317,9 +352,9 @@ function ChatContent() {
             window.history.replaceState(
               null,
               "",
-              `/chat?id=${encodeURIComponent(meta.conversationId)}`,
+              `/chat?id=${encodeURIComponent(metaConvId)}`,
             );
-            setActiveConversation(meta.conversationId);
+            setActiveConversation(metaConvId);
           }
         }
         let newline: number;
@@ -327,15 +362,28 @@ function ChatContent() {
           const line = buffer.slice(0, newline);
           buffer = buffer.slice(newline + 1);
           if (!line.trim()) continue;
-          const event = JSON.parse(line) as { type: string; content?: string; message?: string };
+          const event = JSON.parse(line) as {
+            type: string;
+            content?: string;
+            message?: string;
+            format?: DesktopChatExportFormat;
+            title?: string;
+          };
           if (event.type === "error") throw new Error(event.message || t("发送失败，请稍后重试"));
+          if (event.type === "export_request") {
+            setExportCard({
+              conversationId: resolvedConversationId,
+              format: event.format ?? "docx",
+              title: event.title,
+            });
+          }
           if (event.type === "delta") {
             answer += event.content ?? "";
             setLiveAnswer(answer);
           }
         }
       }
-      if (resolvedConversationId) {
+      if (resolvedConversationId && !exportOnly) {
         // 等历史记录已落库并重新取得后再移除占位，消息区不会在请求末尾闪空。
         await queryClient.invalidateQueries({
           queryKey: ["messages", resolvedConversationId],
@@ -486,6 +534,16 @@ function ChatContent() {
                           }
                           onEdit={streaming ? undefined : (content) => send(content, message.id)}
                           onPreviewCitations={openCitationPanel}
+                          onExportAnswer={
+                            isDesktop && !streaming
+                              ? (messageId) =>
+                                  setExportDialog({
+                                    open: true,
+                                    conversationId: activeConversationId,
+                                    answerId: messageId,
+                                  })
+                              : undefined
+                          }
                         />
                       </MessageScroller.Item>
                     ))}
@@ -496,6 +554,25 @@ function ChatContent() {
                 {t("回到最新消息")}
               </MessageScroller.Button>
             </MessageScroller.Root>
+
+            {exportCard && exportCard.conversationId === activeConversationId && (
+              <div className="shrink-0 px-4 sm:px-10">
+                <ChatExportCard
+                  format={exportCard.format}
+                  title={exportCard.title}
+                  onOpenDialog={() => {
+                    setExportDialog({
+                      open: true,
+                      conversationId: exportCard.conversationId,
+                      format: exportCard.format,
+                      title: exportCard.title,
+                    });
+                    setExportCard(null);
+                  }}
+                  onDismiss={() => setExportCard(null)}
+                />
+              </div>
+            )}
 
             <div className="shrink-0 px-4 pb-5 pt-3 sm:px-10 sm:pb-6">
               <div className="mx-auto w-full max-w-3xl">
@@ -553,6 +630,23 @@ function ChatContent() {
                               <Plus data-icon="inline-start" />
                             </InputGroupButton>
                           </span>
+                        </TooltipHint>
+                      )}
+                      {isDesktop && hasVisibleMessages && (
+                        <TooltipHint content={t("存入工作空间")}>
+                          <InputGroupButton
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            className="size-10 shrink-0 rounded-full"
+                            onClick={() =>
+                              setExportDialog({ open: true, conversationId: activeConversationId })
+                            }
+                            disabled={streaming}
+                            aria-label={t("存入工作空间")}
+                          >
+                            <Save data-icon="inline-start" />
+                          </InputGroupButton>
                         </TooltipHint>
                       )}
                       <div className="ml-auto min-w-0">
@@ -634,6 +728,15 @@ function ChatContent() {
             />
           </>
         )}
+
+        <ExportChatDialog
+          open={exportDialog.open}
+          onOpenChange={(open) => setExportDialog((prev) => ({ ...prev, open }))}
+          conversationId={exportDialog.conversationId}
+          initialAnswerId={exportDialog.answerId}
+          initialFormat={exportDialog.format}
+          initialTitle={exportDialog.title}
+        />
       </div>
     </div>
   );
@@ -673,12 +776,14 @@ function MessageBubble({
   message,
   onPreviewCitations,
   onEdit,
+  onExportAnswer,
   highlightRevision,
 }: {
   message: Message;
   highlightRevision?: number;
   onEdit?: (content: string) => Promise<void>;
   onPreviewCitations: (citations: CitationChunk[], documentId: string) => void;
+  onExportAnswer?: (messageId: string) => void;
 }) {
   const { t } = useI18n();
   const isUser = message.role === "user";
@@ -806,6 +911,20 @@ function MessageBubble({
                 {copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
               </Button>
             </TooltipHint>
+            {!isUser && onExportAnswer && (
+              <TooltipHint content={t("存入工作空间")}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-7 rounded-lg text-muted-foreground/60 hover:text-muted-foreground"
+                  onClick={() => onExportAnswer(message.id)}
+                  aria-label={t("存入工作空间")}
+                >
+                  <Save data-icon="inline-start" />
+                </Button>
+              </TooltipHint>
+            )}
             {isUser && onEdit && (
               <TooltipHint content={t("编辑问题")}>
                 <Button
