@@ -2,7 +2,12 @@ import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } fr
 import fs from "node:fs";
 import path from "node:path";
 import { resolveDesktopConfig, resolveDesktopMode, type DesktopConfig } from "./config";
-import { extractDeepLinkFromArgv, isSafeRelativePath, parseDeepLink } from "./deeplink";
+import {
+  PROTOCOL_SCHEME,
+  extractDeepLinkFromArgv,
+  isSafeRelativePath,
+  parseDeepLink,
+} from "./deeplink";
 import {
   INTERNAL_SCHEME,
   buildBrowserLoginUrl,
@@ -14,8 +19,8 @@ import { resolveWindowOpenAction } from "./navigation";
 import { resolveSessionProxy } from "./proxy";
 import { checkSession, establishSession } from "./session";
 import { createNavigationGuard, createSingleFlight, resolveInitialRoute } from "./auth-gate";
+import { registerWorkspaceIpc } from "./workspace-ipc";
 
-const PROTOCOL_SCHEME = "kqa";
 const navigationGuard = createNavigationGuard();
 let mainWindow: BrowserWindow | null = null;
 let desktopConfig: DesktopConfig | null = null;
@@ -41,7 +46,7 @@ function getLiveWindow(): BrowserWindow | null {
 }
 
 function loadLocalEnvFiles(mode: string | undefined) {
-  const repoRoot = path.resolve(app.getAppPath(), "../..");
+  const repoRoot = path.resolve(__dirname, "../../../..");
   const candidates = mode === "online" ? [".env.production", ".env.local"] : [".env", ".env.local"];
   for (const file of candidates) {
     const filePath = path.join(repoRoot, file);
@@ -232,17 +237,30 @@ function enqueueOrHandleDeepLink(rawUrl: string) {
 }
 
 async function startApp() {
+  if (process.platform === "darwin" && process.defaultApp) {
+    throw new Error("请使用 pnpm dev_desktop 或 pnpm dev_desktop_online 启动桌面客户端");
+  }
+  const protocolRegistered =
+    process.platform === "darwin" || app.isPackaged
+      ? app.setAsDefaultProtocolClient(PROTOCOL_SCHEME)
+      : app.setAsDefaultProtocolClient(PROTOCOL_SCHEME, process.execPath, [
+          path.resolve(process.argv[1]),
+        ]);
+  console.info(`[desktop] ${PROTOCOL_SCHEME}:// protocol registered:`, protocolRegistered);
+  if (process.platform === "darwin" && !app.isDefaultProtocolClient(PROTOCOL_SCHEME)) {
+    throw new Error("无法注册桌面登录回跳协议，请重新启动 Knowledge QA");
+  }
+
   const mode = resolveDesktopMode(process.env, process.argv);
   loadLocalEnvFiles(mode);
   desktopConfig = resolveDesktopConfig({ ...process.env, DESKTOP_MODE: mode });
   await session.defaultSession.setProxy(resolveSessionProxy(mode));
-
-  const protocolRegistered = app.isPackaged
-    ? app.setAsDefaultProtocolClient(PROTOCOL_SCHEME)
-    : app.setAsDefaultProtocolClient(PROTOCOL_SCHEME, process.execPath, [
-        path.resolve(process.argv[1]),
-      ]);
-  console.info(`[desktop] ${PROTOCOL_SCHEME}:// protocol registered:`, protocolRegistered);
+  registerWorkspaceIpc({
+    userDataDir: app.getPath("userData"),
+    webAppUrl: desktopConfig.webAppUrl,
+    getWindow: getLiveWindow,
+    fetchWithSession: (url) => session.defaultSession.fetch(url),
+  });
 
   const coldStartLink = extractDeepLinkFromArgv(process.argv);
   if (coldStartLink) pendingDeepLinks.push(coldStartLink);
@@ -285,6 +303,9 @@ if (!hasSingleInstanceLock) {
         typeof nextPath === "string" && isSafeRelativePath(nextPath) ? nextPath : "/chat";
       const loginUrl = buildBrowserLoginUrl(desktopConfig.authAppUrl, safeNext);
       try {
+        if (process.platform === "darwin" && !app.isDefaultProtocolClient(PROTOCOL_SCHEME)) {
+          return { ok: false, error: "桌面登录回跳协议已变更，请重新启动 Knowledge QA" };
+        }
         console.info("[desktop] open-browser-login:", loginUrl);
         await shell.openExternal(loginUrl);
         return { ok: true };

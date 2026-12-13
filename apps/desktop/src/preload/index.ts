@@ -1,10 +1,31 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+import type { SyncProgress, SyncSummary } from "../main/knowledge-sync";
+import type { WorkspaceDirectory } from "../main/workspace-store";
+import type {
+  WorkspaceOpenTarget,
+  WorkspaceSyncProgressEvent,
+  WorkspaceSyncResult,
+} from "../main/workspace-ipc";
+
+// 沙箱 preload 不支持 require 任何本地文件，必须与 workspace-protocol.ts 保持一致的字符串字面量
+const WORKSPACE_SYNC_PROGRESS_CHANNEL = "desktop:workspace:sync-progress";
 
 export interface DesktopBridge {
   platform: NodeJS.Platform;
   getInfo: () => Promise<{ platform: NodeJS.Platform; version: string } | null>;
   openBrowserLogin: (nextPath: string) => Promise<{ ok: boolean; error?: string }>;
   onDeepLink: (callback: (url: string) => void) => () => void;
+  workspaces: {
+    list: () => Promise<WorkspaceDirectory[]>;
+    pick: () => Promise<WorkspaceDirectory | null>;
+    remove: (id: string) => Promise<{ ok: boolean }>;
+    open: (id: string, target?: WorkspaceOpenTarget) => Promise<{ ok: boolean; error?: string }>;
+    sync: (
+      id: string,
+      options?: { documentIds?: string[] },
+    ) => Promise<WorkspaceSyncResult>;
+    onSyncProgress: (callback: (event: WorkspaceSyncProgressEvent) => void) => () => void;
+  };
 }
 
 const bridge: DesktopBridge = {
@@ -17,6 +38,28 @@ const bridge: DesktopBridge = {
     ipcRenderer.on("deeplink:received", listener);
     return () => ipcRenderer.removeListener("deeplink:received", listener);
   },
+  workspaces: {
+    list: () => ipcRenderer.invoke("desktop:workspace:list"),
+    pick: () => ipcRenderer.invoke("desktop:workspace:pick"),
+    remove: (id: string) => ipcRenderer.invoke("desktop:workspace:remove", id),
+    open: (id: string, target?: WorkspaceOpenTarget) =>
+      ipcRenderer.invoke("desktop:workspace:open", id, target),
+    sync: (id: string, options?: { documentIds?: string[] }) =>
+      ipcRenderer.invoke("desktop:workspace:sync", id, options),
+    onSyncProgress: (callback) => {
+      const listener = (_event: IpcRendererEvent, payload: WorkspaceSyncProgressEvent) =>
+        callback(payload);
+      ipcRenderer.on(WORKSPACE_SYNC_PROGRESS_CHANNEL, listener);
+      return () => ipcRenderer.removeListener(WORKSPACE_SYNC_PROGRESS_CHANNEL, listener);
+    },
+  },
 };
 
+export type {
+  SyncProgress,
+  SyncSummary,
+  WorkspaceDirectory,
+  WorkspaceSyncProgressEvent,
+  WorkspaceSyncResult,
+};
 contextBridge.exposeInMainWorld("desktop", bridge);

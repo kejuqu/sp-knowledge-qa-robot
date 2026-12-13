@@ -31,7 +31,7 @@ export function isSafeRelativePath(value: string | null): value is string {
   return !value.includes("\\") && !hasControlChars(value);
 }
 
-const PROTOCOL_SCHEME = "kqa";
+export const PROTOCOL_SCHEME = "kqa";
 
 /** Extract a kqa:// URL from cold-start or second-instance argv (Windows/Linux). */
 export function extractDeepLinkFromArgv(argv: readonly string[]): string | undefined {
@@ -46,7 +46,7 @@ export function parseDeepLink(rawUrl: string): DeepLinkTarget | null {
   } catch {
     return null;
   }
-  if (url.protocol !== "kqa:") return null;
+  if (url.protocol !== `${PROTOCOL_SCHEME}:`) return null;
 
   if (url.hostname === "open") {
     const path = url.searchParams.get("path");

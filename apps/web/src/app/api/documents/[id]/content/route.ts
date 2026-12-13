@@ -4,6 +4,7 @@ import { getSupabaseServerClient } from "@kqa/auth/next";
 import { renderDocxPreviewHtml, renderSafePreviewHtml, DOCX_PREVIEW_CSP } from "@kqa/ai";
 import { getPreviewType } from "@/lib/utils";
 import { readDocumentObject } from "@/lib/object-storage";
+import { withDownloadFilename } from "@/lib/download-url";
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const user = await getTenantUser();
@@ -93,19 +94,16 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     try {
       if (document.objectKey) {
         const signed = await result(
-          client.storage
-            .from("kqa-documents")
-            .createSignedUrl(
-              document.objectKey,
-              60,
-              shouldDownload ? { download: document.filename } : {},
-            ),
+          client.storage.from("kqa-documents").createSignedUrl(document.objectKey, 60),
         );
         if (!signed) throw new Error("Missing download URL");
+        const location = shouldDownload
+          ? withDownloadFilename(signed.signedUrl, document.filename)
+          : signed.signedUrl;
         return new Response(null, {
           status: 302,
           headers: {
-            Location: signed.signedUrl,
+            Location: location,
             "Cache-Control": "private, no-store",
             "Referrer-Policy": "no-referrer",
           },

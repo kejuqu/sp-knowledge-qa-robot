@@ -40,6 +40,7 @@ import { cn } from "@kqa/ui/lib/utils";
 import {
   ChevronDown,
   FileText,
+  FolderSync,
   MessageSquare,
   Plus,
   Settings,
@@ -51,6 +52,7 @@ import {
   Users,
 } from "lucide-react";
 import { usePermission } from "@/components/tenant-role";
+import { useIsDesktop } from "@/lib/use-desktop";
 import { useChatStore } from "@/stores/chat-store";
 interface Conversation {
   id: string;
@@ -63,6 +65,7 @@ interface ConversationPage {
 }
 const NAV = [
   { href: "/documents", label: "知识库", icon: FileText },
+  { href: "/workspace", label: "工作空间", icon: FolderSync },
   { href: "/settings", label: "模型设置", icon: Settings },
   { href: "/team", label: "团队管理", icon: Users },
 ];
@@ -392,6 +395,7 @@ export function ChatNavigation() {
   const canManageSettings = usePermission("settings.manage");
   const canManageTeam = usePermission("team.manage");
   const canSetRoles = usePermission("roles.manage");
+  const isDesktop = useIsDesktop();
   const pathname = usePathname();
   const router = useRouter();
   const { collapsed, isMobile, setMobileOpen } = useSidebar();
@@ -472,15 +476,15 @@ export function ChatNavigation() {
         )}
         {!collapsed && expanded && <ConversationList onSelect={selectConversation} />}
       </div>
-      {NAV.filter((item) =>
-        item.href === "/settings"
-          ? canManageSettings
-          : item.href === "/team"
-            ? canManageTeam || canSetRoles
-            : true,
-      ).map((item) => {
+      {NAV.filter((item) => {
+        if (item.href === "/workspace") return isDesktop;
+        if (item.href === "/settings") return canManageSettings;
+        if (item.href === "/team") return canManageTeam || canSetRoles;
+        return true;
+      }).map((item) => {
         const isActive =
-          pathname === item.href || (item.href === "/team" && pathname.startsWith("/team/"));
+          pathname === item.href ||
+          (item.href === "/team" && pathname.startsWith("/team/"));
         const linkClassName = `flex min-w-0 flex-1 items-center gap-2 rounded-xl px-2.5 py-2 text-sm transition-colors duration-200 ${collapsed ? "justify-center px-2" : ""} ${
           isActive
             ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
