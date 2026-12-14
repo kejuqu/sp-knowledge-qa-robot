@@ -2,6 +2,8 @@
   "name": "@kqa/desktop",
   "private": true,
   "version": "0.1.0",
+  "description": "Knowledge QA desktop client",
+  "desktopName": "Knowledge QA.desktop",
   "main": "dist/main/index.js",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

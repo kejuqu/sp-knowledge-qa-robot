@@ -18,5 +18,8 @@ win:
   target:
     - nsis
 linux:
+  executableName: knowledge-qa
+  syncDesktopName: true
+  category: Office
   target:
     - AppImage
