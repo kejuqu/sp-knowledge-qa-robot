@@ -1,4 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  net,
+  protocol,
+  session,
+  shell,
+  systemPreferences,
+} from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveDesktopConfig, resolveDesktopMode, type DesktopConfig } from "./config";
@@ -15,12 +25,14 @@ import {
   isInternalPageUrl,
   renderInternalPage,
 } from "./internal-pages";
-import { resolveWindowOpenAction } from "./navigation";
+import { isAllowedAppUrl, resolveWindowOpenAction } from "./navigation";
 import { resolveSessionProxy } from "./proxy";
 import { checkSession, establishSession } from "./session";
 import { createNavigationGuard, createSingleFlight, resolveInitialRoute } from "./auth-gate";
 import { registerWorkspaceIpc } from "./workspace-ipc";
 import { registerChatExportIpc } from "./chat-export-ipc";
+import { isTrustedMediaPermission } from "./permissions";
+import { resolveDictationSettingsUrl } from "./os-settings";
 
 const navigationGuard = createNavigationGuard();
 let mainWindow: BrowserWindow | null = null;
@@ -77,6 +89,39 @@ function createWindow(config: DesktopConfig): BrowserWindow {
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+
+  win.webContents.session.setPermissionRequestHandler((webContents, permission, callback) => {
+    const allowed = isTrustedMediaPermission(webContents.getURL(), permission, allowedOrigins);
+    console.info("[desktop] permission-request:", permission, webContents.getURL(), "->", allowed);
+    if (!allowed || permission !== "media" || process.platform !== "darwin") {
+      callback(allowed);
+      return;
+    }
+    void systemPreferences
+      .askForMediaAccess("microphone")
+      .then((granted) => {
+        console.info("[desktop] macOS microphone access:", granted);
+        callback(granted);
+      })
+      .catch(() => callback(false));
+  });
+  win.webContents.session.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    const allowed = isTrustedMediaPermission(
+      webContents?.getURL() ?? "",
+      permission,
+      allowedOrigins,
+      requestingOrigin,
+    );
+    if (!allowed) {
+      console.info(
+        "[desktop] permission-check denied:",
+        permission,
+        webContents?.getURL(),
+        requestingOrigin,
+      );
+    }
+    return allowed;
   });
 
   win.once("ready-to-show", () => {
@@ -317,6 +362,26 @@ if (!hasSingleInstanceLock) {
         return { ok: true };
       } catch (error) {
         console.error("[desktop] open-browser-login failed:", error);
+        return { ok: false, error: String(error) };
+      }
+    });
+
+    ipcMain.handle("desktop:open-dictation-settings", async (event) => {
+      const senderUrl = event.senderFrame?.url ?? "";
+      if (
+        !mainWindow ||
+        event.sender !== mainWindow.webContents ||
+        !desktopConfig ||
+        !isAllowedAppUrl(senderUrl, [desktopConfig.webAppUrl])
+      ) {
+        return { ok: false, error: "非法调用来源" };
+      }
+      const settingsUrl = resolveDictationSettingsUrl(process.platform);
+      if (!settingsUrl) return { ok: false, error: "当前系统不支持直接打开听写设置" };
+      try {
+        await shell.openExternal(settingsUrl);
+        return { ok: true };
+      } catch (error) {
         return { ok: false, error: String(error) };
       }
     });

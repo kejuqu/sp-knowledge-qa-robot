@@ -27,8 +27,7 @@ export interface DesktopSyncSummary {
 }
 
 export type DesktopSyncResult =
-  | { ok: true; summary: DesktopSyncSummary }
-  | { ok: false; error: string };
+  { ok: true; summary: DesktopSyncSummary } | { ok: false; error: string };
 
 export type DesktopChatExportFormat = "docx" | "pdf" | "md" | "txt" | "html" | "xlsx";
 
@@ -56,11 +55,11 @@ export interface DesktopChatExportPayload {
 }
 
 export type DesktopChatExportResult =
-  | { ok: true; filePath: string; fileName: string }
-  | { ok: false; error: string };
+  { ok: true; filePath: string; fileName: string } | { ok: false; error: string };
 
 export interface DesktopBridge {
   platform: string;
+  openDictationSettings?: () => Promise<{ ok: boolean; error?: string }>;
   workspaces: {
     list: () => Promise<DesktopWorkspace[]>;
     pick: () => Promise<DesktopWorkspace | null>;
@@ -69,14 +68,14 @@ export interface DesktopBridge {
       id: string,
       target?: "root" | "knowledge-base",
     ) => Promise<{ ok: boolean; error?: string }>;
-    sync: (
-      id: string,
-      options?: { documentIds?: string[] },
-    ) => Promise<DesktopSyncResult>;
+    sync: (id: string, options?: { documentIds?: string[] }) => Promise<DesktopSyncResult>;
     onSyncProgress: (callback: (event: DesktopSyncProgressEvent) => void) => () => void;
     exportChat: (payload: DesktopChatExportPayload) => Promise<DesktopChatExportResult>;
     openChatExports: (id: string) => Promise<{ ok: boolean; error?: string }>;
-    openChatExportFile: (workspaceId: string, fileName: string) => Promise<{ ok: boolean; error?: string }>;
+    openChatExportFile: (
+      workspaceId: string,
+      fileName: string,
+    ) => Promise<{ ok: boolean; error?: string }>;
   };
 }
 
