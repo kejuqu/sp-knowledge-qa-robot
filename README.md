@@ -70,7 +70,7 @@ pnpm --filter @kqa/desktop dev
 pnpm --filter @kqa/desktop dev:online
 ```
 
-更多协议格式、安全边界与打包说明见 [apps/desktop/README.md](apps/desktop/README.md)。
+更多协议格式、安全边界与打包说明见 [apps/desktop/README.md](apps/desktop/README.md)。免构建安装包（macOS / Windows / Linux）可在 [GitHub Releases](https://github.com/kejuqu/sp-knowledge-qa-robot/releases/latest) 下载，首次安装提示见[桌面端安装说明](apps/desktop/README.md#下载与安装github-releases)。
 
 ### 必填配置
 

@@ -298,9 +298,9 @@ async function startApp() {
   }
 
   const mode = resolveDesktopMode(process.env, process.argv);
-  loadLocalEnvFiles(mode);
-  desktopConfig = resolveDesktopConfig({ ...process.env, DESKTOP_MODE: mode });
-  await session.defaultSession.setProxy(resolveSessionProxy(mode));
+  if (!app.isPackaged) loadLocalEnvFiles(mode);
+  desktopConfig = resolveDesktopConfig({ ...process.env, DESKTOP_MODE: mode }, app.isPackaged);
+  await session.defaultSession.setProxy(resolveSessionProxy(app.isPackaged ? "online" : mode));
   registerWorkspaceIpc({
     userDataDir: app.getPath("userData"),
     webAppUrl: desktopConfig.webAppUrl,

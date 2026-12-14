@@ -36,6 +36,20 @@ describe("resolveDesktopConfig", () => {
       authAppUrl: "http://auth.lvh.me:3001",
     });
   });
+
+  it("打包后的安装包默认连接线上生产地址", () => {
+    expect(resolveDesktopConfig({}, true)).toEqual({
+      webAppUrl: "https://sp-knowledge-qa-robot.vercel.app",
+      authAppUrl: "https://sp-knowledge-qa-robot.vercel.app",
+    });
+  });
+
+  it("打包后的安装包仍支持环境变量覆盖地址", () => {
+    expect(resolveDesktopConfig({ WEB_APP_URL: "https://qa.example.com/" }, true)).toEqual({
+      webAppUrl: "https://qa.example.com",
+      authAppUrl: "https://qa.example.com",
+    });
+  });
 });
 
 describe("parseDeepLink", () => {

@@ -13,10 +13,15 @@ export function resolveDesktopMode(
   return argv.includes("--online") ? "online" : env.DESKTOP_MODE;
 }
 
-/** Resolve target Web and Auth origins for local (default) or online mode. */
-export function resolveDesktopConfig(env: NodeJS.ProcessEnv): DesktopConfig {
-  if (env.DESKTOP_MODE === "online") {
-    const webAppUrl = env.WEB_APP_URL ?? env.NEXT_PUBLIC_WEB_APP_URL;
+export const DEFAULT_PRODUCTION_WEB_APP_URL = "https://sp-knowledge-qa-robot.vercel.app";
+
+/** Resolve target Web and Auth origins: packaged builds default to production, dev defaults to local. */
+export function resolveDesktopConfig(env: NodeJS.ProcessEnv, isPackaged = false): DesktopConfig {
+  if (isPackaged || env.DESKTOP_MODE === "online") {
+    const webAppUrl =
+      env.WEB_APP_URL ??
+      env.NEXT_PUBLIC_WEB_APP_URL ??
+      (isPackaged ? DEFAULT_PRODUCTION_WEB_APP_URL : undefined);
     if (!webAppUrl) {
       throw new Error("线上模式缺少 WEB_APP_URL（或 NEXT_PUBLIC_WEB_APP_URL）配置");
     }
