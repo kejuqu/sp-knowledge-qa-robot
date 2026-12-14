@@ -26,6 +26,8 @@ import {
   Check,
   Copy,
   FileText,
+  Loader2,
+  Mic,
   Plus,
   Save,
   Sparkles,
@@ -46,7 +48,14 @@ import { useSidebar } from "@kqa/ui/components/sidebar";
 import { cn } from "@kqa/ui/lib/utils";
 import { getDesktopBridge, useIsDesktop } from "@/lib/use-desktop";
 import { ExportChatDialog } from "@/components/chat/export-chat-dialog";
+import {
+  SystemDictationDialog,
+  type DictationGuideReason,
+} from "@/components/chat/system-dictation-dialog";
 import { readChatNdjsonStream } from "@/lib/chat-stream";
+import { useSpeechRecognition } from "@/lib/use-speech-recognition";
+import { joinTranscript, replaceLastVoiceSegment } from "@/lib/speech-transcript";
+import { isPermissionError, shouldShowDictationGuide } from "@/lib/os-dictation";
 import type { ExportScope } from "@/lib/chat-export";
 import type { DesktopChatExportFormat } from "@/types/desktop";
 interface Message {
@@ -174,6 +183,52 @@ function ChatContent() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
   const { upload, tasks: uploadTasks, error: uploadError } = useDocumentUpload();
+  const voiceBaseInputRef = useRef("");
+  const liveVoiceRef = useRef("");
+  const [dictationGuide, setDictationGuide] = useState<DictationGuideReason | null>(null);
+  const speech = useSpeechRecognition({
+    lang: locale,
+    disabled: streaming,
+    onLiveTranscript: (voiceText) => {
+      setInput((current) => {
+        const previous = liveVoiceRef.current;
+        const next = previous
+          ? replaceLastVoiceSegment(current, previous, voiceText)
+          : joinTranscript(voiceBaseInputRef.current, voiceText);
+        liveVoiceRef.current = voiceText;
+        return next;
+      });
+    },
+    onFinish: async (raw, signal) => {
+      const response = await fetch("/api/chat/correct-transcript", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: raw }),
+        signal,
+      });
+      if (!response.ok) throw new Error("transcript correction failed");
+      const data = (await response.json()) as { corrected?: string };
+      return data.corrected?.trim() || raw;
+    },
+    onReplace: (raw, corrected) => {
+      liveVoiceRef.current = "";
+      setInput((current) => replaceLastVoiceSegment(current, raw, corrected));
+      requestAnimationFrame(() => inputRef.current?.focus());
+    },
+    onError: (code) => {
+      if (shouldShowDictationGuide(code)) {
+        setDictationGuide(isPermissionError(code) ? "permission" : "service");
+        return;
+      }
+      const message =
+        code === "no-speech"
+          ? t("未识别到语音，请再试一次")
+          : code === "correction-failed"
+            ? t("语音纠错失败，已保留原文")
+            : t("语音识别启动失败，请稍后重试");
+      toast.error(message);
+    },
+  });
   useEffect(() => {
     let animationFrame = 0;
     const focusInput = () => {
@@ -250,6 +305,7 @@ function ChatContent() {
   async function send(editedContent?: string, editMessageId?: string) {
     const message = (editedContent ?? input).trim();
     if (!message || streaming) return;
+    speech.cancel();
     const abort = new AbortController();
     abortRequest.current = abort;
     const pendingId = `pending-${createPendingMessageId()}`;
@@ -333,11 +389,7 @@ function ChatContent() {
             ),
           );
           if (!requestConversationId) {
-            window.history.replaceState(
-              null,
-              "",
-              `/chat?id=${encodeURIComponent(metaConvId)}`,
-            );
+            window.history.replaceState(null, "", `/chat?id=${encodeURIComponent(metaConvId)}`);
             setActiveConversation(metaConvId);
           }
         },
@@ -624,6 +676,58 @@ function ChatContent() {
                           disabled={streaming}
                         />
                       </div>
+                      {speech.supported && (
+                        <TooltipHint
+                          content={
+                            speech.status === "recording"
+                              ? t("停止语音输入")
+                              : speech.status === "correcting"
+                                ? t("正在纠错…")
+                                : t("语音输入")
+                          }
+                        >
+                          <span
+                            className="inline-flex shrink-0"
+                            tabIndex={streaming || speech.status === "correcting" ? 0 : undefined}
+                          >
+                            <InputGroupButton
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              className={cn(
+                                "chat-composer-mic size-10 shrink-0 rounded-full",
+                                speech.status === "recording" &&
+                                  "bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive",
+                              )}
+                              onClick={() => {
+                                if (speech.status === "idle") {
+                                  voiceBaseInputRef.current = input;
+                                  liveVoiceRef.current = "";
+                                }
+                                speech.toggle();
+                              }}
+                              disabled={streaming || speech.status === "correcting"}
+                              aria-label={
+                                speech.status === "recording"
+                                  ? t("停止语音输入")
+                                  : speech.status === "correcting"
+                                    ? t("正在纠错…")
+                                    : t("语音输入")
+                              }
+                              aria-pressed={speech.status === "recording"}
+                            >
+                              {speech.status === "correcting" ? (
+                                <Loader2 data-icon="inline-start" className="animate-spin" />
+                              ) : (
+                                <Mic
+                                  data-icon="inline-start"
+                                  className={cn(speech.status === "recording" && "animate-pulse")}
+                                />
+                              )}
+                            </InputGroupButton>
+                          </span>
+                        </TooltipHint>
+                      )}
                       <TooltipHint
                         content={
                           streaming
@@ -697,6 +801,13 @@ function ChatContent() {
           initialFormat={exportDialog.format}
           initialTitle={exportDialog.title}
           draft={exportDialog.draft}
+        />
+        <SystemDictationDialog
+          open={dictationGuide !== null}
+          onOpenChange={(open) => {
+            if (!open) setDictationGuide(null);
+          }}
+          reason={dictationGuide ?? "service"}
         />
       </div>
     </div>

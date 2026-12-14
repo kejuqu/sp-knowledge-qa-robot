@@ -1,10 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import type { SyncProgress, SyncSummary } from "../main/knowledge-sync";
 import type { WorkspaceDirectory } from "../main/workspace-store";
-import type {
-  ChatExportPayload,
-  ChatExportResult,
-} from "../main/chat-export-service";
+import type { ChatExportPayload, ChatExportResult } from "../main/chat-export-service";
 import type {
   WorkspaceOpenTarget,
   WorkspaceSyncProgressEvent,
@@ -18,20 +15,21 @@ export interface DesktopBridge {
   platform: NodeJS.Platform;
   getInfo: () => Promise<{ platform: NodeJS.Platform; version: string } | null>;
   openBrowserLogin: (nextPath: string) => Promise<{ ok: boolean; error?: string }>;
+  openDictationSettings: () => Promise<{ ok: boolean; error?: string }>;
   onDeepLink: (callback: (url: string) => void) => () => void;
   workspaces: {
     list: () => Promise<WorkspaceDirectory[]>;
     pick: () => Promise<WorkspaceDirectory | null>;
     remove: (id: string) => Promise<{ ok: boolean }>;
     open: (id: string, target?: WorkspaceOpenTarget) => Promise<{ ok: boolean; error?: string }>;
-    sync: (
-      id: string,
-      options?: { documentIds?: string[] },
-    ) => Promise<WorkspaceSyncResult>;
+    sync: (id: string, options?: { documentIds?: string[] }) => Promise<WorkspaceSyncResult>;
     onSyncProgress: (callback: (event: WorkspaceSyncProgressEvent) => void) => () => void;
     exportChat: (payload: ChatExportPayload) => Promise<ChatExportResult>;
     openChatExports: (id: string) => Promise<{ ok: boolean; error?: string }>;
-    openChatExportFile: (workspaceId: string, fileName: string) => Promise<{ ok: boolean; error?: string }>;
+    openChatExportFile: (
+      workspaceId: string,
+      fileName: string,
+    ) => Promise<{ ok: boolean; error?: string }>;
   };
 }
 
@@ -40,6 +38,7 @@ const bridge: DesktopBridge = {
   getInfo: () => ipcRenderer.invoke("desktop:get-info"),
   openBrowserLogin: (nextPath: string) =>
     ipcRenderer.invoke("desktop:open-browser-login", nextPath),
+  openDictationSettings: () => ipcRenderer.invoke("desktop:open-dictation-settings"),
   onDeepLink: (callback) => {
     const listener = (_event: IpcRendererEvent, url: string) => callback(url);
     ipcRenderer.on("deeplink:received", listener);
