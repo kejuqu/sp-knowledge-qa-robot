@@ -13,12 +13,7 @@ import {
   AlertDialogTrigger,
 } from "@kqa/ui/components/alert-dialog";
 import { Button } from "@kqa/ui/components/button";
-import {
-  Card,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@kqa/ui/components/card";
+import { Card, CardDescription, CardHeader, CardTitle } from "@kqa/ui/components/card";
 import { Progress } from "@kqa/ui/components/progress";
 import { Skeleton } from "@kqa/ui/components/skeleton";
 import { TooltipHint } from "@kqa/ui/components/tooltip";
@@ -101,9 +96,7 @@ export default function WorkspacePage() {
     try {
       const added = await bridge.workspaces.pick();
       if (!added) return;
-      setWorkspaces((prev) =>
-        prev.some((w) => w.id === added.id) ? prev : [...prev, added],
-      );
+      setWorkspaces((prev) => (prev.some((w) => w.id === added.id) ? prev : [...prev, added]));
       setSelectedId(added.id);
       setSummary(null);
     } catch (err) {
@@ -210,7 +203,10 @@ export default function WorkspacePage() {
         </div>
 
         {error && (
-          <p role="alert" className="mb-4 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          <p
+            role="alert"
+            className="mb-4 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+          >
             {error}
           </p>
         )}
@@ -226,7 +222,9 @@ export default function WorkspacePage() {
               <FolderSync className="mb-2 size-8 text-muted-foreground" />
               <CardTitle className="text-base">{t("尚未添加工作目录")}</CardTitle>
               <CardDescription>
-                {t("点击右上角「添加工作目录」，选择本机用于存放知识库文档的文件夹，支持添加多个。")}
+                {t(
+                  "点击右上角「添加工作目录」，选择本机用于存放知识库文档的文件夹，支持添加多个。",
+                )}
               </CardDescription>
             </CardHeader>
           </Card>
@@ -338,21 +336,6 @@ export default function WorkspacePage() {
                       onKeyDown={(e) => e.stopPropagation()}
                     >
                       <div className="flex items-center gap-2">
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={syncing}
-                          onClick={() => {
-                            setSelectedId(workspace.id);
-                            setSheetWorkspaceId(workspace.id);
-                          }}
-                        >
-                          {isThisSyncing && (
-                            <Loader2 data-icon="inline-start" className="animate-spin" />
-                          )}
-                          {isThisSyncing ? t("正在同步…") : t("同步知识库")}
-                          <ChevronRight data-icon="inline-end" />
-                        </Button>
                         <AlertDialog>
                           <TooltipHint content={t("移除")} side="top">
                             <AlertDialogTrigger asChild>
@@ -384,6 +367,21 @@ export default function WorkspacePage() {
                             </AlertDialogFooter>
                           </AlertDialogContent>
                         </AlertDialog>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={syncing}
+                          onClick={() => {
+                            setSelectedId(workspace.id);
+                            setSheetWorkspaceId(workspace.id);
+                          }}
+                        >
+                          {isThisSyncing && (
+                            <Loader2 data-icon="inline-start" className="animate-spin" />
+                          )}
+                          {isThisSyncing ? t("正在同步…") : t("同步知识库")}
+                          <ChevronRight data-icon="inline-end" />
+                        </Button>
                       </div>
                       <Button
                         size="sm"

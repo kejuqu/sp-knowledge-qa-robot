@@ -2,7 +2,12 @@ import { getTenantUser } from "@/lib/tenant-user";
 import { NextResponse } from "next/server";
 import { result } from "@kqa/db";
 import { getSupabaseServerClient } from "@kqa/auth/next";
-import { streamRagAnswer } from "@kqa/ai";
+import {
+  streamRagAnswer,
+  detectChatExportIntent,
+  mayRequestChatExport,
+  streamChatExportDraft,
+} from "@kqa/ai";
 import { getModelConfigForTenant } from "@/lib/model-config";
 
 /**
@@ -15,7 +20,7 @@ export async function POST(request: Request) {
   if (!user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
 
   const client = await getSupabaseServerClient();
-  const { conversationId, message, documentIds, editMessageId } = await request.json();
+  const { conversationId, message, documentIds, editMessageId, client: clientKind } = await request.json();
   if (typeof message !== "string" || !message.trim() || message.length > 20000) {
     return NextResponse.json({ error: "message is required" }, { status: 400 });
   }
@@ -41,6 +46,105 @@ export async function POST(request: Request) {
         .maybeSingle(),
     );
     if (!conversation) return NextResponse.json({ error: "对话不存在" }, { status: 404 });
+  }
+
+  // 桌面端导出意图：不落库导出指令、不触发 RAG，直接返回 export_request 由前端弹确认卡片。
+  // 意图模型超时或不支持结构化输出时降级为普通 RAG 问答，不影响正常聊天。
+  if (!editMessageId && clientKind === "desktop" && mayRequestChatExport(message)) {
+    try {
+      const config = await getModelConfigForTenant(user.tenantId);
+      const intent = await detectChatExportIntent(message, config, request.signal);
+      if (intent.wantsExport) {
+        const existing = convId
+          ? intent.instruction
+            ? await result(
+                client
+                  .from("messages")
+                  .select("role, content")
+                  .eq("conversation_id", convId)
+                  .order("created_at"),
+              )
+            : await result(
+                client.from("messages").select("id").eq("conversation_id", convId).limit(1),
+              )
+          : [];
+        const hasContent = Boolean(existing?.length);
+        const encoder = new TextEncoder();
+        const metaLine =
+          JSON.stringify({ conversationId: convId ?? null, userMessageId: null, exportOnly: true }) + "\n";
+
+        if (hasContent && intent.instruction && convId) {
+          const conversation = await result(
+            client.from("conversations").select("title").eq("id", convId).maybeSingle(),
+          );
+          const draftTitle = intent.title ?? conversation?.title ?? undefined;
+          const stream = new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(encoder.encode(metaLine));
+              try {
+                const draft = await streamChatExportDraft({
+                  messages: existing as Array<{ role: string; content: string }>,
+                  instruction: intent.instruction!,
+                  title: draftTitle,
+                  config,
+                  signal: request.signal,
+                });
+                for await (const chunk of draft) {
+                  request.signal.throwIfAborted();
+                  controller.enqueue(
+                    encoder.encode(JSON.stringify({ type: "export_delta", content: chunk }) + "\n"),
+                  );
+                }
+                controller.enqueue(
+                  encoder.encode(
+                    JSON.stringify({
+                      type: "export_request",
+                      format: intent.format,
+                      title: draftTitle ?? null,
+                      hasDraft: true,
+                    }) + "\n",
+                  ),
+                );
+              } catch (err) {
+                if (!request.signal.aborted) {
+                  console.error("[chat-export-draft] failed:", err);
+                  controller.enqueue(
+                    encoder.encode(
+                      JSON.stringify({ type: "error", message: "整理文档失败，请稍后重试" }) + "\n",
+                    ),
+                  );
+                }
+              } finally {
+                controller.close();
+              }
+            },
+            cancel() {
+              request.signal.throwIfAborted();
+            },
+          });
+          return new Response(stream, {
+            headers: { "Content-Type": "application/x-ndjson; charset=utf-8" },
+          });
+        }
+
+        const eventLine = hasContent
+          ? JSON.stringify({ type: "export_request", format: intent.format, title: intent.title ?? null, hasDraft: false }) + "\n"
+          : JSON.stringify({ type: "delta", content: "当前会话还没有可导出的内容。" }) + "\n";
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode(metaLine));
+              controller.enqueue(encoder.encode(eventLine));
+              controller.close();
+            },
+          }),
+          { headers: { "Content-Type": "application/x-ndjson; charset=utf-8" } },
+        );
+      }
+    } catch (err) {
+      if (request.signal.aborted) throw err;
+      console.warn("[chat-export-intent] classification failed, falling back to RAG:", err);
+    }
   }
   if (!convId) {
     const conv = await result(

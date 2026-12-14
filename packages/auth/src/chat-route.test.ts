@@ -18,6 +18,8 @@ vi.mock("@/lib/tenant-user", () => ({
 vi.mock("@/lib/model-config", () => ({ getModelConfigForTenant: async () => ({}) }));
 vi.mock("@kqa/db", () => ({ result: async (query: unknown) => query }));
 vi.mock("../../../packages/ai/src/index", () => ({
+  mayRequestChatExport: () => false,
+  detectChatExportIntent: async () => ({ wantsExport: false, format: "docx" }),
   streamRagAnswer: async (...args: unknown[]) => {
     const signal = args[5] as AbortSignal;
     state.modelSignal = signal;

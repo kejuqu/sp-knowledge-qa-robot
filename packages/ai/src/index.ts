@@ -4,3 +4,4 @@ export * from "./ingest";
 export * from "./rag";
 export * from "./parsers";
 export * from "./docx-preview";
+export * from "./export-intent";

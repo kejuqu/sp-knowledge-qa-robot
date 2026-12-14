@@ -20,6 +20,7 @@ import { resolveSessionProxy } from "./proxy";
 import { checkSession, establishSession } from "./session";
 import { createNavigationGuard, createSingleFlight, resolveInitialRoute } from "./auth-gate";
 import { registerWorkspaceIpc } from "./workspace-ipc";
+import { registerChatExportIpc } from "./chat-export-ipc";
 
 const navigationGuard = createNavigationGuard();
 let mainWindow: BrowserWindow | null = null;
@@ -260,6 +261,11 @@ async function startApp() {
     webAppUrl: desktopConfig.webAppUrl,
     getWindow: getLiveWindow,
     fetchWithSession: (url) => session.defaultSession.fetch(url),
+  });
+  registerChatExportIpc({
+    userDataDir: app.getPath("userData"),
+    webAppUrl: desktopConfig.webAppUrl,
+    getWindow: getLiveWindow,
   });
 
   const coldStartLink = extractDeepLinkFromArgv(process.argv);
