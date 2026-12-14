@@ -188,6 +188,26 @@ describe("chat-export-service", () => {
     expect(fs.readFileSync(victim, "utf8")).toBe("keep me");
   });
 
+  it("opens a previously exported file inside chat-exports and rejects traversal or missing files", async () => {
+    const openPath = vi.fn(async () => "");
+    const service = createChatExportService({ store, printPdf: vi.fn(), openPath });
+    const exported = await service.exportChat(makePayload({ format: "md", fileName: "考勤QA" }));
+    expect(exported.ok).toBe(true);
+    if (!exported.ok) return;
+
+    const opened = await service.openExportFile(workspaceId, exported.fileName);
+    expect(opened).toEqual({ ok: true });
+    expect(openPath).toHaveBeenCalledWith(exported.filePath);
+
+    for (const badName of ["../outside.pdf", "/etc/passwd", "sub/考勤QA.pdf", ""]) {
+      const rejected = await service.openExportFile(workspaceId, badName);
+      expect(rejected.ok).toBe(false);
+    }
+    const missing = await service.openExportFile(workspaceId, "not-exist.pdf");
+    expect(missing.ok).toBe(false);
+    expect(openPath).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects malformed or oversized citation payloads", async () => {
     const service = createChatExportService({ store, printPdf: vi.fn() });
     const malformed = await service.exportChat(

@@ -24,5 +24,6 @@ describe("preload sandbox boundary", () => {
     const source = fs.readFileSync(path.join(__dirname, "index.ts"), "utf8");
     expect(source).toContain('ipcRenderer.invoke("desktop:workspace:export-chat", payload)');
     expect(source).toContain('ipcRenderer.invoke("desktop:workspace:open-chat-exports", id)');
+    expect(source).toContain('ipcRenderer.invoke("desktop:workspace:open-chat-export-file", workspaceId, fileName)');
   });
 });

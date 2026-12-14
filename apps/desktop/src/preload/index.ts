@@ -31,6 +31,7 @@ export interface DesktopBridge {
     onSyncProgress: (callback: (event: WorkspaceSyncProgressEvent) => void) => () => void;
     exportChat: (payload: ChatExportPayload) => Promise<ChatExportResult>;
     openChatExports: (id: string) => Promise<{ ok: boolean; error?: string }>;
+    openChatExportFile: (workspaceId: string, fileName: string) => Promise<{ ok: boolean; error?: string }>;
   };
 }
 
@@ -60,6 +61,8 @@ const bridge: DesktopBridge = {
     },
     exportChat: (payload) => ipcRenderer.invoke("desktop:workspace:export-chat", payload),
     openChatExports: (id) => ipcRenderer.invoke("desktop:workspace:open-chat-exports", id),
+    openChatExportFile: (workspaceId, fileName) =>
+      ipcRenderer.invoke("desktop:workspace:open-chat-export-file", workspaceId, fileName),
   },
 };
 

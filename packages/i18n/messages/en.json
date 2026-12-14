@@ -481,5 +481,8 @@
   "ma425c33ecf93": "Export failed, please try again",
   "ma37b83cbdc37": "AI draft",
   "m90de655aee70": "Failed to organize the document, please try again later",
-  "m93dee9557b59": "The desktop client has not loaded the export feature yet. Please fully quit (Cmd+Q) and relaunch the client."
+  "m93dee9557b59": "The desktop client has not loaded the export feature yet. Please fully quit (Cmd+Q) and relaunch the client.",
+  "m2029839d84ce": "Summary",
+  "m508b8d3d778b": "Generating summary…",
+  "m0816556b3efe": "Open exported file"
 }

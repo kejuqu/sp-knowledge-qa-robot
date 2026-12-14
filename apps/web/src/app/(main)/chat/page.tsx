@@ -46,8 +46,8 @@ import { useSidebar } from "@kqa/ui/components/sidebar";
 import { cn } from "@kqa/ui/lib/utils";
 import { getDesktopBridge, useIsDesktop } from "@/lib/use-desktop";
 import { ExportChatDialog } from "@/components/chat/export-chat-dialog";
-import { ChatExportCard } from "@/components/chat/chat-export-card";
 import { readChatNdjsonStream } from "@/lib/chat-stream";
+import type { ExportScope } from "@/lib/chat-export";
 import type { DesktopChatExportFormat } from "@/types/desktop";
 interface Message {
   id: string;
@@ -151,24 +151,19 @@ function ChatContent() {
   const [selectedKnowledgeBaseIds, setSelectedKnowledgeBaseIds] = useState<string[]>([]);
   const [activeCitations, setActiveCitations] = useState<ActiveCitation | null>(null);
   const isDesktop = useIsDesktop();
-  const [exportCard, setExportCard] = useState<{
-    conversationId: string | null;
-    format: DesktopChatExportFormat;
-    title?: string;
-    draft?: string;
-  } | null>(null);
   const [exportDialog, setExportDialog] = useState<{
     open: boolean;
     conversationId: string | null;
     answerId?: string;
+    initialScope?: ExportScope;
     format?: DesktopChatExportFormat;
     title?: string;
     draft?: string;
   }>({ open: false, conversationId: null });
-  const [exportCardOwner, setExportCardOwner] = useState(activeConversationId);
-  if (exportCardOwner !== activeConversationId) {
-    setExportCardOwner(activeConversationId);
-    setExportCard(null);
+  const [exportDialogOwner, setExportDialogOwner] = useState(activeConversationId);
+  if (exportDialogOwner !== activeConversationId) {
+    setExportDialogOwner(activeConversationId);
+    setExportDialog((prev) => ({ ...prev, open: false }));
   }
   useEffect(() => {
     setActiveCitations(null);
@@ -352,8 +347,10 @@ function ChatContent() {
           setLiveAnswer(answer);
         },
         onExportRequest: (event) => {
-          setExportCard({
+          setExportDialog({
+            open: true,
             conversationId: event.conversationId,
+            initialScope: event.hasDraft ? "summary" : "conversation",
             format: event.format,
             title: event.title,
             draft: event.hasDraft && exportDraft.trim() ? exportDraft : undefined,
@@ -536,27 +533,6 @@ function ChatContent() {
               </MessageScroller.Button>
             </MessageScroller.Root>
 
-            {exportCard && exportCard.conversationId === activeConversationId && (
-              <div className="shrink-0 px-4 sm:px-10">
-                <ChatExportCard
-                  format={exportCard.format}
-                  title={exportCard.title}
-                  draft={exportCard.draft}
-                  onOpenDialog={() => {
-                    setExportDialog({
-                      open: true,
-                      conversationId: exportCard.conversationId,
-                      format: exportCard.format,
-                      title: exportCard.title,
-                      draft: exportCard.draft,
-                    });
-                    setExportCard(null);
-                  }}
-                  onDismiss={() => setExportCard(null)}
-                />
-              </div>
-            )}
-
             <div className="shrink-0 px-4 pb-5 pt-3 sm:px-10 sm:pb-6">
               <div className="mx-auto w-full max-w-3xl">
                 <form
@@ -717,6 +693,7 @@ function ChatContent() {
           onOpenChange={(open) => setExportDialog((prev) => ({ ...prev, open }))}
           conversationId={exportDialog.conversationId}
           initialAnswerId={exportDialog.answerId}
+          initialScope={exportDialog.initialScope}
           initialFormat={exportDialog.format}
           initialTitle={exportDialog.title}
           draft={exportDialog.draft}

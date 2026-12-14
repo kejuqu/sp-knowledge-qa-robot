@@ -44,4 +44,18 @@ export function registerChatExportIpc(options: {
       return service.openExportDir(id);
     },
   );
+
+  ipcMain.handle(
+    "desktop:workspace:open-chat-export-file",
+    async (event, id: unknown, fileName: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedSender(event)) return { ok: false, error: "非法调用来源" };
+      if (typeof id !== "string" || !id || id.length > 100) {
+        return { ok: false, error: "无效的工作目录 ID" };
+      }
+      if (typeof fileName !== "string" || !fileName || fileName.length > 255) {
+        return { ok: false, error: "无效的导出文件名" };
+      }
+      return service.openExportFile(id, fileName);
+    },
+  );
 }

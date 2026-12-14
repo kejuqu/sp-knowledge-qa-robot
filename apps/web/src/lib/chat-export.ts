@@ -5,7 +5,7 @@ import type {
   DesktopWorkspace,
 } from "../types/desktop";
 
-export type ExportScope = "conversation" | "answer";
+export type ExportScope = "conversation" | "answer" | "summary";
 
 export interface ExportableMessage {
   id: string;
@@ -47,7 +47,7 @@ function deriveTitle(messages: ExportableMessage[], fallback = "会话导出"): 
 
 export function buildExportSnapshot(
   messages: ExportableMessage[],
-  options: { scope: ExportScope; targetMessageId?: string; includeCitations: boolean },
+  options: { scope: Exclude<ExportScope, "summary">; targetMessageId?: string; includeCitations: boolean },
 ): { title: string; messages: DesktopChatExportMessage[] } {
   if (options.scope === "answer") {
     const targetIndex = messages.findIndex(
@@ -137,7 +137,7 @@ const STALE_EXPORT_HANDLER_MESSAGE = "桌面客户端尚未加载导出功能，
 /** Translate Electron's "No handler registered" failure when the desktop main process predates the export IPC. */
 export function formatChatExportError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
-  if (/No handler registered for 'desktop:workspace:export-chat'/.test(raw)) {
+  if (/No handler registered for 'desktop:workspace:(?:export-chat|open-chat-export-file)'/.test(raw)) {
     return STALE_EXPORT_HANDLER_MESSAGE;
   }
   return raw;

@@ -16,7 +16,7 @@ import {
 import { Input } from "@kqa/ui/components/input";
 import { Label } from "@kqa/ui/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@kqa/ui/components/select";
-import { CheckCircle2, FolderOpen, Loader2 } from "lucide-react";
+import { CheckCircle2, ExternalLink, Loader2 } from "lucide-react";
 import { getDesktopBridge } from "@/lib/use-desktop";
 import {
   buildDraftExportSnapshot,
@@ -73,22 +73,25 @@ export function ExportOptionsForm({
   initialFormat = "docx",
   initialFileName,
   initialAnswerId,
-  hasDraft = false,
+  scope,
+  onScopeChange,
   workspaces,
   exporting,
+  confirmDisabled,
   onSubmit,
 }: {
   initialFormat?: DesktopChatExportFormat;
   initialFileName: string;
   initialAnswerId?: string;
-  hasDraft?: boolean;
+  scope: ExportScope;
+  onScopeChange: (scope: ExportScope) => void;
   workspaces: DesktopWorkspace[];
   exporting: boolean;
+  confirmDisabled?: boolean;
   onSubmit: (values: ExportFormValues) => void;
 }) {
   const { t } = useI18n();
   const [format, setFormat] = useState<DesktopChatExportFormat>(initialFormat);
-  const [scope, setScope] = useState<ExportScope>("conversation");
   const [includeCitations, setIncludeCitations] = useState(true);
   const [workspaceId, setWorkspaceId] = useState(workspaces[0]?.id ?? "");
   const [fileName, setFileName] = useState(stripExportExtension(initialFileName));
@@ -115,20 +118,19 @@ export function ExportOptionsForm({
         </Select>
       </div>
 
-      {!hasDraft && (
-        <div className="space-y-1.5">
-          <Label>{t("导出范围")}</Label>
-          <Select value={scope} onValueChange={(value) => setScope(value as ExportScope)} disabled={exporting}>
-            <SelectTrigger className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="conversation">{t("整个会话")}</SelectItem>
-              {initialAnswerId && <SelectItem value="answer">{t("当前这条回答")}</SelectItem>}
-            </SelectContent>
-          </Select>
-        </div>
-      )}
+      <div className="space-y-1.5">
+        <Label>{t("导出范围")}</Label>
+        <Select value={scope} onValueChange={(value) => onScopeChange(value as ExportScope)} disabled={exporting}>
+          <SelectTrigger className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="conversation">{t("整个会话")}</SelectItem>
+            {initialAnswerId && <SelectItem value="answer">{t("当前这条回答")}</SelectItem>}
+            <SelectItem value="summary">{t("总结")}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
 
       <div className="space-y-1.5">
         <Label>{t("目标工作目录")}</Label>
@@ -178,7 +180,7 @@ export function ExportOptionsForm({
       <DialogFooter className="pt-2">
         <Button
           type="button"
-          disabled={exporting || !fileName.trim()}
+          disabled={exporting || confirmDisabled || !fileName.trim()}
           onClick={() =>
             onSubmit({
               workspaceId,
@@ -202,6 +204,7 @@ export function ExportChatDialog({
   onOpenChange,
   conversationId,
   initialAnswerId,
+  initialScope,
   initialFormat = "docx",
   initialTitle,
   draft,
@@ -210,16 +213,28 @@ export function ExportChatDialog({
   onOpenChange: (open: boolean) => void;
   conversationId: string | null;
   initialAnswerId?: string;
+  initialScope?: ExportScope;
   initialFormat?: DesktopChatExportFormat;
   initialTitle?: string;
   draft?: string;
 }) {
   const { t } = useI18n();
   const bridge = getDesktopBridge();
+  const defaultScope: ExportScope = initialScope ?? (draft ? "summary" : "conversation");
+  const [scope, setScope] = useState<ExportScope>(defaultScope);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<{ fileName: string; filePath: string; workspaceId: string } | null>(null);
   const [workspaces, setWorkspaces] = useState<DesktopWorkspace[]>([]);
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setScope(defaultScope);
+      setError("");
+      setSaved(null);
+    }
+  }
 
   const { data: history = [] } = useQuery<ExportMessage[]>({
     queryKey: ["messages", conversationId],
@@ -231,41 +246,63 @@ export function ExportChatDialog({
     enabled: open && Boolean(conversationId),
   });
 
+  const {
+    data: generated,
+    isFetching: generatingDraft,
+    error: draftError,
+  } = useQuery<{ markdown: string; title: string | null }>({
+    queryKey: ["chat-export-draft", conversationId],
+    queryFn: async () => {
+      const res = await fetch(`/api/conversations/${conversationId}/export-draft`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error ?? t("整理文档失败，请稍后重试"));
+      return data;
+    },
+    enabled: open && scope === "summary" && !draft && Boolean(conversationId),
+    staleTime: 60_000,
+    retry: false,
+  });
+
   useEffect(() => {
     if (!open) return;
-    setError("");
-    setSaved(null);
     void bridge?.workspaces.list().then(setWorkspaces).catch((err) => setError(String(err)));
   }, [open, bridge]);
 
+  const activeDraft = scope === "summary" ? (draft ?? generated?.markdown ?? "") : "";
   const preview = useMemo(
     () =>
-      draft
-        ? buildDraftExportSnapshot(draft, history, {
+      activeDraft
+        ? buildDraftExportSnapshot(activeDraft, history, {
             includeCitations: true,
-            fallbackTitle: initialTitle,
+            fallbackTitle: initialTitle ?? generated?.title ?? undefined,
           })
         : buildExportSnapshot(history, {
             scope: initialAnswerId ? "answer" : "conversation",
             targetMessageId: initialAnswerId,
             includeCitations: true,
           }),
-    [draft, history, initialAnswerId, initialTitle],
+    [activeDraft, history, initialAnswerId, initialTitle, generated?.title],
   );
 
   async function handleSubmit(values: ExportFormValues) {
     if (!bridge || exporting) return;
-    const snapshot = draft
-      ? buildDraftExportSnapshot(draft, history, {
-          includeCitations: values.includeCitations,
-          fallbackTitle: initialTitle,
-        })
+    const snapshot = values.scope === "summary"
+      ? activeDraft
+        ? buildDraftExportSnapshot(activeDraft, history, {
+            includeCitations: values.includeCitations,
+            fallbackTitle: initialTitle ?? generated?.title ?? undefined,
+          })
+        : null
       : buildExportSnapshot(history, {
           scope: values.scope,
           targetMessageId: initialAnswerId,
           includeCitations: values.includeCitations,
         });
-    if (snapshot.messages.length === 0) {
+    if (!snapshot || snapshot.messages.length === 0) {
       setError(t("当前会话还没有可导出的内容。"));
       return;
     }
@@ -287,7 +324,7 @@ export function ExportChatDialog({
           workspaceId: values.workspaceId,
           format: values.format,
           fileName: values.fileName,
-          title: initialTitle?.trim() || snapshot.title,
+          title: initialTitle?.trim() || generated?.title || snapshot.title,
           messages: snapshot.messages,
           includeCitations: values.includeCitations,
         },
@@ -303,6 +340,17 @@ export function ExportChatDialog({
       setError(t(formatChatExportError(err)));
     } finally {
       setExporting(false);
+    }
+  }
+
+  async function handleOpenFile() {
+    if (!bridge || !saved) return;
+    try {
+      const result = await bridge.workspaces.openChatExportFile(saved.workspaceId, saved.fileName);
+      if (!result.ok) setError(t(formatChatExportError(new Error(result.error))));
+      else setError("");
+    } catch (err) {
+      setError(t(formatChatExportError(err)));
     }
   }
 
@@ -325,41 +373,51 @@ export function ExportChatDialog({
                 <p className="mt-1 break-all font-mono text-xs text-muted-foreground">{saved.filePath}</p>
               </div>
             </div>
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => void bridge?.workspaces.openChatExports(saved.workspaceId)}
-              >
-                <FolderOpen data-icon="inline-start" />
-                {t("打开导出目录")}
-              </Button>
-              <Button type="button" onClick={() => onOpenChange(false)}>
-                {t("完成")}
-              </Button>
-            </DialogFooter>
-          </div>
-        ) : (
-          <>
             {error && (
               <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
                 {error}
               </p>
             )}
-            {draft && (
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                {t("关闭")}
+              </Button>
+              <Button type="button" onClick={() => void handleOpenFile()}>
+                <ExternalLink data-icon="inline-start" />
+                {t("打开导出文件")}
+              </Button>
+            </DialogFooter>
+          </div>
+        ) : (
+          <>
+            {(error || draftError) && (
+              <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {error || t(formatChatExportError(draftError))}
+              </p>
+            )}
+            {scope === "summary" && (
               <div className="max-h-44 overflow-y-auto rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm">
-                <MessageMarkdown content={draft} />
+                {generatingDraft ? (
+                  <p className="flex items-center gap-2 text-muted-foreground">
+                    <Loader2 className="size-4 animate-spin" />
+                    {t("正在生成总结…")}
+                  </p>
+                ) : activeDraft ? (
+                  <MessageMarkdown content={activeDraft} />
+                ) : null}
               </div>
             )}
             {open && (
               <ExportOptionsForm
-                key={`${initialFormat}-${initialAnswerId ?? "all"}-${draft ? "draft" : "raw"}`}
+                key={`${initialFormat}-${initialAnswerId ?? "all"}-${defaultScope}-${scope}`}
                 initialFormat={initialFormat}
-                initialFileName={initialTitle?.trim() || preview.title}
+                initialFileName={initialTitle?.trim() || generated?.title || preview.title}
                 initialAnswerId={initialAnswerId}
-                hasDraft={Boolean(draft)}
+                scope={scope}
+                onScopeChange={setScope}
                 workspaces={workspaces}
                 exporting={exporting}
+                confirmDisabled={scope === "summary" && (generatingDraft || !activeDraft)}
                 onSubmit={(values) => void handleSubmit(values)}
               />
             )}

@@ -113,5 +113,19 @@ describe("chat-export-ipc", () => {
     expect(electronMock.openPath).toHaveBeenCalledWith(
       path.join(fs.realpathSync(path.join(tempDir, "ws")), "chat-exports"),
     );
+
+    const openFileHandler = electronMock.handlers.get("desktop:workspace:open-chat-export-file")!;
+    const openUntrusted = await openFileHandler(
+      { sender: {}, senderFrame: { url: "http://app.lvh.me:3100/chat" } },
+      workspaceId,
+      ok.fileName,
+    );
+    expect(openUntrusted).toEqual({ ok: false, error: "非法调用来源" });
+
+    const openFile = await openFileHandler(trustedEvent(), workspaceId, ok.fileName);
+    expect(openFile).toEqual({ ok: true });
+    expect(electronMock.openPath).toHaveBeenCalledWith(
+      path.join(fs.realpathSync(path.join(tempDir, "ws")), "chat-exports", ok.fileName!),
+    );
   });
 });

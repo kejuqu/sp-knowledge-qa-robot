@@ -76,6 +76,7 @@ export interface DesktopBridge {
     onSyncProgress: (callback: (event: DesktopSyncProgressEvent) => void) => () => void;
     exportChat: (payload: DesktopChatExportPayload) => Promise<DesktopChatExportResult>;
     openChatExports: (id: string) => Promise<{ ok: boolean; error?: string }>;
+    openChatExportFile: (workspaceId: string, fileName: string) => Promise<{ ok: boolean; error?: string }>;
   };
 }
 

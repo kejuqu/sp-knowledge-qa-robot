@@ -228,5 +228,30 @@ export function createChatExportService(options: {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
       }
     },
+
+    async openExportFile(
+      workspaceId: string,
+      fileName: string,
+    ): Promise<{ ok: boolean; error?: string }> {
+      const workspace = store.list().find((w) => w.id === workspaceId);
+      if (!workspace || !fs.existsSync(workspace.path)) {
+        return { ok: false, error: "工作目录不存在，请重新添加" };
+      }
+      if (!fileName || path.basename(fileName) !== fileName || fileName.startsWith(".")) {
+        return { ok: false, error: "无效的导出文件名" };
+      }
+      try {
+        const dir = ensureVerifiedExportDir(workspace.path);
+        const targetPath = path.join(dir, fileName);
+        const stat = fs.lstatSync(targetPath);
+        if (!stat.isFile() || stat.isSymbolicLink()) {
+          return { ok: false, error: "导出文件不存在" };
+        }
+        const error = await openPath(targetPath);
+        return error ? { ok: false, error } : { ok: true };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    },
   };
 }
