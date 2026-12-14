@@ -84,10 +84,47 @@ describe("chat-export-formats", () => {
     const withCitations = buildMarkdown(makeDoc());
     expect(withCitations).toContain(richMarkdown);
     expect(withCitations).toContain("引用来源");
-    expect(withCitations).toContain("员工手册.pdf");
+    expect(withCitations).toContain("员工手册.pdf（第1段）");
+    expect(withCitations).not.toContain("：每天工作8小时");
 
     const withoutCitations = buildMarkdown(makeDoc({ includeCitations: false }));
     expect(withoutCitations).not.toContain("员工手册.pdf");
+  });
+
+  it("formats citations as filename and 1-based paragraph only in markdown, text, html, and xlsx", async () => {
+    const doc = makeDoc({
+      messages: [
+        {
+          role: "assistant",
+          content: "每天工作8小时",
+          citations: [
+            { documentId: "doc-1", filename: "员工手册.pdf", chunkIndex: 2, content: "原文不应导出", score: 0.9 },
+            { documentId: "doc-1", filename: "员工手册.pdf", chunkIndex: 2, content: "原文不应导出", score: 0.8 },
+            { documentId: "doc-2", filename: "帮助中心.docx", chunkIndex: 0, content: "帮助内容" },
+          ],
+        },
+      ],
+    });
+
+    const md = buildMarkdown(doc);
+    expect(md).toContain("员工手册.pdf（第3段）");
+    expect(md).toContain("帮助中心.docx（第1段）");
+    expect(md).not.toContain("原文不应导出");
+    expect(md.match(/员工手册\.pdf（第3段）/g)).toHaveLength(1);
+
+    const txt = buildPlainText(doc);
+    expect(txt).toContain("员工手册.pdf（第3段）");
+    expect(txt).not.toContain("原文不应导出");
+
+    const html = buildStandaloneHtml(doc);
+    expect(html).toContain("员工手册.pdf（第3段）");
+    expect(html).not.toContain("原文不应导出");
+
+    const bytes = await buildXlsx(doc);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(bytes as unknown as ExcelJS.Buffer);
+    const cell = workbook.getWorksheet("对话记录")!.getCell("D2").value;
+    expect(cell).toBe("员工手册.pdf（第3段）、帮助中心.docx（第1段）");
   });
 
   it("builds a valid docx zip buffer", async () => {

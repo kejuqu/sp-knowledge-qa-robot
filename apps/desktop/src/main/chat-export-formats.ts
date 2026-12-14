@@ -225,9 +225,15 @@ function extractTables(doc: ChatExportDocument): ExportTable[] {
 
 function formatCitations(citations: ChatExportCitation[] | null | undefined): string[] {
   if (!citations?.length) return [];
-  return citations.map(
-    (c, index) => `[资料${index + 1}] ${c.filename}（段落 ${c.chunkIndex + 1}）：${c.content}`,
-  );
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const c of citations) {
+    const key = `${c.documentId}:${c.chunkIndex}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    lines.push(`${c.filename}（第${c.chunkIndex + 1}段）`);
+  }
+  return lines;
 }
 
 export function buildMarkdown(doc: ChatExportDocument): string {
@@ -353,7 +359,7 @@ export async function buildXlsx(doc: ChatExportDocument): Promise<Uint8Array> {
         content: message.content,
         citations:
           doc.includeCitations && message.citations?.length
-            ? message.citations.map((c) => c.filename).join("、")
+            ? formatCitations(message.citations).join("、")
             : "",
       });
     });
