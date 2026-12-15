@@ -403,12 +403,12 @@ function FilePreview({ citation, chunks }: { citation: CitationChunk; chunks: Ci
   if (previewType === "pdf") {
     return <PreviewFrame src={previewUrl} title={citation.filename} />;
   }
-  if (previewType === "html" || previewType === "docx") {
+  if (previewType === "html" || previewType === "docx" || previewType === "xlsx") {
     return (
       <HtmlPreview
         citation={citation}
         needles={needles}
-        allowHighlightScroll={previewType === "docx"}
+        allowHighlightScroll={previewType === "docx" || previewType === "xlsx"}
       />
     );
   }

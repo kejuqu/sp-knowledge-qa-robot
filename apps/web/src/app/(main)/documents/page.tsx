@@ -28,7 +28,7 @@ export default function DocumentsPage() {
           <div className="min-w-0">
             <h1 className="text-xl font-semibold">{t("知识库")}</h1>
             <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-              {t("支持 PDF / Word(docx) / Markdown / TXT / HTML")}
+              {t("支持 PDF / Word(docx) / Excel(xlsx) / Markdown / TXT / HTML")}
             </p>
           </div>
           {(canManageSettings || (canUpload && docs.length > 0)) && (

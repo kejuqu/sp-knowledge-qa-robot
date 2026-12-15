@@ -53,8 +53,21 @@ const PREVIEW_SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
   ],
   allowedAttributes: {
     img: ["src", "alt"],
-    td: ["colspan", "rowspan"],
-    th: ["colspan", "rowspan"],
+    td: ["colspan", "rowspan", "style"],
+    th: ["colspan", "rowspan", "style"],
+    col: ["style"],
+  },
+  // 内联样式只允许固定排版属性与严格数值/色值，杜绝 url()/expression() 等注入
+  allowedStyles: {
+    "*": {
+      "background-color": [/^#[0-9a-f]{6}$/i],
+      color: [/^#[0-9a-f]{6}$/i],
+      "text-align": [/^(left|center|right)$/],
+      "vertical-align": [/^(top|middle|bottom)$/],
+      "font-weight": [/^bold$/],
+      "white-space": [/^pre-wrap$/],
+      width: [/^\d+(?:\.\d+)?px$/],
+    },
   },
   // 不放行任何链接协议；图片只允许 data URI，杜绝外发请求
   allowedSchemes: [],
@@ -75,9 +88,11 @@ export const DOCX_PREVIEW_CSP = PREVIEW_CSP;
 const PREVIEW_STYLES = `
   body { font-family: ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: #1f2933; line-height: 1.75; padding: 1.25rem 1.5rem 3rem; max-width: 52rem; margin: 0 auto; }
   img { max-width: 100%; height: auto; }
-  table { border-collapse: collapse; width: 100%; margin: 0.75rem 0; }
-  th, td { border: 1px solid #d5dae1; padding: 0.4rem 0.65rem; text-align: left; font-size: 0.9em; }
+  table { border-collapse: collapse; width: 100%; margin: 0.75rem 0; table-layout: fixed; }
+  th, td { border: 1px solid #d5dae1; padding: 0.4rem 0.65rem; text-align: left; font-size: 0.9em; white-space: pre-wrap; overflow-wrap: break-word; vertical-align: top; }
   th { background: #f2f4f7; }
+  section + section { margin-top: 1.5rem; }
+  h2 { font-size: 1.05rem; margin: 0 0 0.5rem; }
   blockquote { margin: 0.75rem 0; padding-left: 0.9rem; border-left: 3px solid #b6c2cf; color: #5b6675; }
   pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
   mark { background: #fde68a; color: inherit; padding: 0 0.1em; border-radius: 0.2em; }

@@ -4,6 +4,7 @@ import pdfParse from "pdf-parse";
 import TurndownService from "turndown";
 // @ts-expect-error turndown-plugin-gfm 无类型声明（@types 包已下架），导入后手动收窄类型
 import { gfm as gfmPlugin } from "turndown-plugin-gfm";
+import { excelToMarkdown } from "./excel-parser";
 
 const gfm = gfmPlugin as (service: TurndownService) => void;
 
@@ -15,6 +16,7 @@ export const SUPPORTED_EXTENSIONS = [
   "htm",
   "pdf",
   "docx",
+  "xlsx",
 ] as const;
 
 export function getExtension(filename: string): string {
@@ -97,6 +99,7 @@ export async function extractText(
     "text/html": "html",
     "application/pdf": "pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
   };
   const ext = (mimeType && extensionByMime[mimeType]) || getExtension(filename);
 
@@ -127,6 +130,9 @@ export async function extractText(
       normalizeTables($);
       return htmlToMarkdown($("body").html() ?? result.value);
     }
+
+    case "xlsx":
+      return excelToMarkdown(buffer);
 
     default:
       throw new Error(`不支持的文件格式: .${ext}（支持 ${SUPPORTED_EXTENSIONS.join("/")}）`);

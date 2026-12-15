@@ -1,7 +1,12 @@
 import { getTenantUser } from "@/lib/tenant-user";
 import { rows, result, type Document } from "@kqa/db";
 import { getSupabaseServerClient } from "@kqa/auth/next";
-import { renderDocxPreviewHtml, renderSafePreviewHtml, DOCX_PREVIEW_CSP } from "@kqa/ai";
+import {
+  renderDocxPreviewHtml,
+  renderExcelPreviewHtml,
+  renderSafePreviewHtml,
+  DOCX_PREVIEW_CSP,
+} from "@kqa/ai";
 import { getPreviewType } from "@/lib/utils";
 import { readDocumentObject } from "@/lib/object-storage";
 import { withDownloadFilename } from "@/lib/download-url";
@@ -30,6 +35,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const isHtml = previewType === "html";
   const isPdf = previewType === "pdf";
   const isDocx = previewType === "docx";
+  const isXlsx = previewType === "xlsx";
   const searchParams = new URL(request.url).searchParams;
   if (searchParams.get("format") === "metadata") {
     return Response.json(
@@ -64,9 +70,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     }
   }
 
-  // docx 页面内预览：mammoth 转 HTML + 白名单消毒，前端在 sandbox iframe 中渲染
+  // docx / xlsx 页面内预览：转 HTML + 白名单消毒，前端在 sandbox iframe 中渲染
   if (
-    isDocx &&
+    (isDocx || isXlsx) &&
     searchParams.get("format") === "html" &&
     (document.objectKey || document.fileData)
   ) {
@@ -74,7 +80,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       const body = document.objectKey
         ? await readDocumentObject(document.objectKey, client)
         : document.fileData!;
-      const html = await renderDocxPreviewHtml(Buffer.from(body));
+      const html = isDocx
+        ? await renderDocxPreviewHtml(Buffer.from(body))
+        : await renderExcelPreviewHtml(Buffer.from(body));
       return new Response(html, {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
@@ -85,7 +93,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
         },
       });
     } catch (error) {
-      console.error(`[preview] failed to render docx for ${id}:`, error);
+      console.error(`[preview] failed to render ${previewType} for ${id}:`, error);
       return Response.json({ error: "文档预览生成失败" }, { status: 502 });
     }
   }

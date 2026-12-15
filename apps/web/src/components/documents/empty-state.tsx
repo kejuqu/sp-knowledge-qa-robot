@@ -24,7 +24,9 @@ export function EmptyState({ onSelect }: EmptyStateProps) {
     >
       <UploadCloud className="size-10" />
       <p className="text-base font-medium">{t("点击或拖拽文件到这里上传，支持多选")}</p>
-      <p className="text-sm">{t("支持 PDF / Word(docx) / Markdown / TXT / HTML，单文件 ≤ 20MB")}</p>
+      <p className="text-sm">
+        {t("支持 PDF / Word(docx) / Excel(xlsx) / Markdown / TXT / HTML，单文件 ≤ 20MB")}
+      </p>
       <input
         ref={inputRef}
         type="file"
