@@ -3,32 +3,68 @@ import { NextResponse } from "next/server";
 import { result } from "@kqa/db";
 import { getSupabaseServerClient } from "@kqa/auth/next";
 import {
+  createChatModel,
+  parseToolLoopMessages,
+  searchDocumentVectors,
   streamRagAnswer,
-  detectChatExportIntent,
-  mayRequestChatExport,
-  streamChatExportDraft,
+  streamWorkspaceAgent,
+  toCitations,
+  type ToolLoopMessage,
 } from "@kqa/ai";
 import { getModelConfigForTenant } from "@/lib/model-config";
+import { resolveAgentHistory } from "../../../lib/chat-agent-request";
+import { serverLogger } from "@/server/logger";
 
 /**
  * POST /api/chat
- * body: { conversationId?: string, message: string, documentIds?: string[] }
+ * body: { conversationId?: string, message: string, documentIds?: string[], resume?: { turnMessages: unknown } }
  * 响应：text/plain 流（首个 chunk 前先发一行 JSON 元信息：会话和用户消息 ID）
  */
 export async function POST(request: Request) {
+  try {
+    return await handleChatPost(request);
+  } catch (error) {
+    // 参数校验、数据库、模型配置等任何未处理的服务端错误都落盘，便于排查"发送后没有返回"。
+    serverLogger.error("[chat] request failed before streaming:", error);
+    throw error;
+  }
+}
+
+async function handleChatPost(request: Request) {
   const user = await getTenantUser();
   if (!user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
 
   const client = await getSupabaseServerClient();
-  const { conversationId, message, documentIds, editMessageId, client: clientKind } = await request.json();
-  if (typeof message !== "string" || !message.trim() || message.length > 20000) {
+  const {
+    conversationId,
+    message,
+    documentIds,
+    editMessageId,
+    client: clientKind,
+    resume,
+  } = await request.json();
+  const isDesktop = clientKind === "desktop";
+  const isResume = isDesktop && resume !== undefined;
+  if (!isResume && (typeof message !== "string" || !message.trim() || message.length > 20000)) {
     return NextResponse.json({ error: "message is required" }, { status: 400 });
+  }
+
+  let turnMessages: ToolLoopMessage[] | undefined;
+  if (isResume) {
+    try {
+      turnMessages = parseToolLoopMessages(resume?.turnMessages);
+    } catch {
+      return NextResponse.json({ error: "invalid resume" }, { status: 400 });
+    }
+    if (!conversationId) {
+      return NextResponse.json({ error: "conversation is required for resume" }, { status: 400 });
+    }
   }
 
   if (editMessageId && !conversationId)
     return NextResponse.json({ error: "conversation is required for editing" }, { status: 400 });
 
-  // 没有会话就新建，标题取问题前 20 字
+  // 没有会话就新建，标题取问题前 20 字；续跑只使用已经验证归属的会话。
   let convId = conversationId as string | undefined;
   if (convId) {
     if (
@@ -48,105 +84,7 @@ export async function POST(request: Request) {
     if (!conversation) return NextResponse.json({ error: "对话不存在" }, { status: 404 });
   }
 
-  // 桌面端导出意图：不落库导出指令、不触发 RAG，直接返回 export_request 由前端弹确认卡片。
-  // 意图模型超时或不支持结构化输出时降级为普通 RAG 问答，不影响正常聊天。
-  if (!editMessageId && clientKind === "desktop" && mayRequestChatExport(message)) {
-    try {
-      const config = await getModelConfigForTenant(user.tenantId);
-      const intent = await detectChatExportIntent(message, config, request.signal);
-      if (intent.wantsExport) {
-        const existing = convId
-          ? intent.instruction
-            ? await result(
-                client
-                  .from("messages")
-                  .select("role, content")
-                  .eq("conversation_id", convId)
-                  .order("created_at"),
-              )
-            : await result(
-                client.from("messages").select("id").eq("conversation_id", convId).limit(1),
-              )
-          : [];
-        const hasContent = Boolean(existing?.length);
-        const encoder = new TextEncoder();
-        const metaLine =
-          JSON.stringify({ conversationId: convId ?? null, userMessageId: null, exportOnly: true }) + "\n";
-
-        if (hasContent && intent.instruction && convId) {
-          const conversation = await result(
-            client.from("conversations").select("title").eq("id", convId).maybeSingle(),
-          );
-          const draftTitle = intent.title ?? conversation?.title ?? undefined;
-          const stream = new ReadableStream<Uint8Array>({
-            async start(controller) {
-              controller.enqueue(encoder.encode(metaLine));
-              try {
-                const draft = await streamChatExportDraft({
-                  messages: existing as Array<{ role: string; content: string }>,
-                  instruction: intent.instruction!,
-                  title: draftTitle,
-                  config,
-                  signal: request.signal,
-                });
-                for await (const chunk of draft) {
-                  request.signal.throwIfAborted();
-                  controller.enqueue(
-                    encoder.encode(JSON.stringify({ type: "export_delta", content: chunk }) + "\n"),
-                  );
-                }
-                controller.enqueue(
-                  encoder.encode(
-                    JSON.stringify({
-                      type: "export_request",
-                      format: intent.format,
-                      title: draftTitle ?? null,
-                      hasDraft: true,
-                    }) + "\n",
-                  ),
-                );
-              } catch (err) {
-                if (!request.signal.aborted) {
-                  console.error("[chat-export-draft] failed:", err);
-                  controller.enqueue(
-                    encoder.encode(
-                      JSON.stringify({ type: "error", message: "整理文档失败，请稍后重试" }) + "\n",
-                    ),
-                  );
-                }
-              } finally {
-                controller.close();
-              }
-            },
-            cancel() {
-              request.signal.throwIfAborted();
-            },
-          });
-          return new Response(stream, {
-            headers: { "Content-Type": "application/x-ndjson; charset=utf-8" },
-          });
-        }
-
-        const eventLine = hasContent
-          ? JSON.stringify({ type: "export_request", format: intent.format, title: intent.title ?? null, hasDraft: false }) + "\n"
-          : JSON.stringify({ type: "delta", content: "当前会话还没有可导出的内容。" }) + "\n";
-        return new Response(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(encoder.encode(metaLine));
-              controller.enqueue(encoder.encode(eventLine));
-              controller.close();
-            },
-          }),
-          { headers: { "Content-Type": "application/x-ndjson; charset=utf-8" } },
-        );
-      }
-    } catch (err) {
-      if (request.signal.aborted) throw err;
-      console.warn("[chat-export-intent] classification failed, falling back to RAG:", err);
-    }
-  }
-  if (!convId) {
+  if (!convId && !isResume) {
     const conv = await result(
       client
         .from("conversations")
@@ -189,25 +127,61 @@ export async function POST(request: Request) {
     );
     if (next?.[0]?.role === "assistant") replacementMessageId = next[0].id;
   }
-  const userMessage = original
-    ? await result(
-        client
-          .from("messages")
-          .update({ content: message })
-          .eq("id", original.id)
-          .eq("conversation_id", convId)
-          .select("id")
-          .single(),
-      )
-    : await result(
-        client
-          .from("messages")
-          .insert({ conversation_id: convId, role: "user", content: message })
-          .select("id")
-          .single(),
-      );
 
+  let userMessage: { id: string } | null | undefined;
+  if (!isResume) {
+    userMessage = original
+      ? await result(
+          client
+            .from("messages")
+            .update({ content: message })
+            .eq("id", original.id)
+            .eq("conversation_id", convId)
+            .select("id")
+            .single(),
+        )
+      : await result(
+          client
+            .from("messages")
+            .insert({ conversation_id: convId, role: "user", content: message })
+            .select("id")
+            .single(),
+        );
+  }
+
+  let agentHistory: Array<{ role: string; content: string }> = [];
+  let agentUserMessage: string | undefined;
+  if (isDesktop) {
+    const dbMessages =
+      (await result(
+        client
+          .from("messages")
+          .select("id,role,content")
+          .eq("conversation_id", convId)
+          .order("created_at"),
+      )) ?? [];
+    if (isResume) {
+      if (editMessageId && original) {
+        userMessage = { id: original.id };
+      } else {
+        for (let index = dbMessages.length - 1; index >= 0; index -= 1) {
+          if (dbMessages[index].role === "user") {
+            userMessage = { id: dbMessages[index].id };
+            break;
+          }
+        }
+      }
+      if (!userMessage) return NextResponse.json({ error: "invalid resume" }, { status: 400 });
+    }
+    ({ history: agentHistory, userMessage: agentUserMessage } = resolveAgentHistory(
+      dbMessages,
+      isResume,
+      editMessageId,
+      message,
+    ));
+  }
   if (!userMessage) throw new Error("无法保存消息");
+
   const requestedDocumentIds = Array.isArray(documentIds)
     ? documentIds
         .filter((id): id is string => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id))
@@ -237,47 +211,99 @@ export async function POST(request: Request) {
 
   const readable = new ReadableStream<Uint8Array>({
     async start(controller) {
+      serverLogger.info(
+        `[chat] stream start conversationId=${convId} desktop=${isDesktop} resume=${isResume}`,
+      );
       controller.enqueue(encoder.encode(metaLine));
-      let full = "";
       try {
-        const { stream, citations } = await streamRagAnswer(
-          message,
-          user.tenantId,
-          config,
-          documentIds === undefined ? null : permittedDocumentIds,
-          client,
-          abort.signal,
-        );
-        for await (const chunk of stream) {
+        if (isDesktop) {
+          for await (const event of streamWorkspaceAgent({
+            model: createChatModel(config, true),
+            history: agentHistory,
+            userMessage: agentUserMessage,
+            turnMessages,
+            searchKnowledge: async (query) => {
+              const results = await searchDocumentVectors(
+                client,
+                query,
+                user.tenantId,
+                config,
+                documentIds === undefined ? null : permittedDocumentIds,
+              );
+              return {
+                context:
+                  results
+                    .map(([document], index) => `[资料${index + 1}] ${document.pageContent}`)
+                    .join("\n\n") || "未找到相关内容",
+                citations: toCitations(results),
+              };
+            },
+            signal: abort.signal,
+          })) {
+            abort.signal.throwIfAborted();
+            if (event.type === "done") {
+              // Editing keeps the existing assistant message ID and position.
+              const answerData = { content: event.content, citations: event.citations };
+              await result(
+                replacementMessageId
+                  ? client
+                      .from("messages")
+                      .update(answerData)
+                      .eq("id", replacementMessageId)
+                      .eq("conversation_id", finalConvId)
+                  : client
+                      .from("messages")
+                      .insert({ conversation_id: finalConvId, role: "assistant", ...answerData }),
+              );
+              break;
+            }
+            controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+            if (event.type === "client_tool_call") break;
+          }
+        } else {
+          const { stream, citations } = await streamRagAnswer(
+            message,
+            user.tenantId,
+            config,
+            documentIds === undefined ? null : permittedDocumentIds,
+            client,
+            abort.signal,
+          );
+          let full = "";
+          for await (const chunk of stream) {
+            abort.signal.throwIfAborted();
+            full += chunk;
+            controller.enqueue(
+              encoder.encode(JSON.stringify({ type: "delta", content: chunk }) + "\n"),
+            );
+          }
           abort.signal.throwIfAborted();
-          full += chunk;
-          controller.enqueue(
-            encoder.encode(JSON.stringify({ type: "delta", content: chunk }) + "\n"),
+          // Editing keeps the existing assistant message ID and position.
+          const answerData = { content: full, citations };
+          await result(
+            replacementMessageId
+              ? client
+                  .from("messages")
+                  .update(answerData)
+                  .eq("id", replacementMessageId)
+                  .eq("conversation_id", finalConvId)
+              : client
+                  .from("messages")
+                  .insert({ conversation_id: finalConvId, role: "assistant", ...answerData }),
           );
         }
-        abort.signal.throwIfAborted();
-        // Editing keeps the existing assistant message ID and position.
-        const answerData = { content: full, citations };
-        await result(
-          replacementMessageId
-            ? client
-                .from("messages")
-                .update(answerData)
-                .eq("id", replacementMessageId)
-                .eq("conversation_id", finalConvId)
-            : client
-                .from("messages")
-                .insert({ conversation_id: finalConvId, role: "assistant", ...answerData }),
-        );
       } catch (err) {
-        if (!abort.signal.aborted) {
-          const message =
-            err instanceof Error && /^模型/.test(err.message)
-              ? err.message
-              : "生成回答失败，请稍后重试";
-          controller.enqueue(encoder.encode(JSON.stringify({ type: "error", message }) + "\n"));
-          controller.close();
+        if (abort.signal.aborted) {
+          serverLogger.info(`[chat] stream aborted by client conversationId=${finalConvId}`);
+          return;
         }
+        serverLogger.error(`[chat] stream error conversationId=${finalConvId}:`, err);
+        const message =
+          err instanceof Error && /^模型/.test(err.message)
+            ? err.message
+            : "生成回答失败，请稍后重试";
+        controller.enqueue(encoder.encode(JSON.stringify({ type: "error", message }) + "\n"));
+        controller.close();
         return;
       } finally {
         request.signal.removeEventListener("abort", cancel);

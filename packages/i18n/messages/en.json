@@ -506,5 +506,15 @@
   "m05780412d058": "Return to the chat input and launch voice typing to start dictating.",
   "m0a2922110fa2": "If access is still denied, allow microphone access under Settings → Privacy & security → Microphone.",
   "mdd3760c80abe": "Got it",
-  "m8ba5caad1722": "Open system settings"
+  "m8ba5caad1722": "Open system settings",
+  "m888fe8f0fc8f": "Search knowledge base",
+  "m4e4d8872e075": "Read workspace folders",
+  "m29d0c8814206": "Sync documents locally",
+  "m22ee8cb25fb9": "Save document to workspace",
+  "m6e08dd76d911": "Open local folder",
+  "m2b3d25b79ca0": "Run tool",
+  "m66e4b2fb247b": "Sync locally",
+  "m4beebf7082c8": "Cancel sync",
+  "m64f3ffdfd7e8": "All ready documents in the knowledge base will be synced to the workspace folder:",
+  "m5770e7bd3c23": "{p0} selected documents will be synced to the workspace folder:"
 }

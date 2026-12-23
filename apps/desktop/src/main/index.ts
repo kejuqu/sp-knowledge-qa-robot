@@ -33,6 +33,15 @@ import { registerWorkspaceIpc } from "./workspace-ipc";
 import { registerChatExportIpc } from "./chat-export-ipc";
 import { isTrustedMediaPermission } from "./permissions";
 import { resolveDictationSettingsUrl } from "./os-settings";
+import { getLogger, getLogFilePath, initLogger } from "./logger";
+
+// 全局兜底：任何未被捕获的异常/Promise 拒绝都写进日志文件，便于事后排查。
+process.on("uncaughtException", (error) => {
+  getLogger().error("[desktop] uncaughtException:", error);
+});
+process.on("unhandledRejection", (reason) => {
+  getLogger().error("[desktop] unhandledRejection:", reason);
+});
 
 const navigationGuard = createNavigationGuard();
 let mainWindow: BrowserWindow | null = null;
@@ -48,7 +57,7 @@ async function openInSystemBrowser(url: string) {
   try {
     await shell.openExternal(url);
   } catch (error) {
-    console.error("[desktop] open-external failed:", error);
+    getLogger().error("[desktop] open-external failed:", url, error);
     dialog.showErrorBox("无法打开系统浏览器", `${url}\n${String(error)}`);
   }
 }
@@ -152,14 +161,24 @@ function createWindow(config: DesktopConfig): BrowserWindow {
     if (decision.action === "external") void openInSystemBrowser(url);
   });
 
-  win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, _url, isMainFrame) => {
+  // 把渲染进程（网页）的 console 警告/错误转发到日志文件——聊天请求等前端错误因此可见。
+  win.webContents.on("console-message", (event) => {
+    const { level, message, lineNumber, sourceId } = event;
+    if (level !== "warning" && level !== "error") return;
+    const source = sourceId ? ` (${sourceId}:${lineNumber})` : "";
+    getLogger()[level === "error" ? "error" : "warn"](`[renderer] ${message}${source}`);
+  });
+
+  win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, url, isMainFrame) => {
     // -3 (ERR_ABORTED) happens when a newer navigation intentionally supersedes the current one.
     if (!isMainFrame || errorCode === -3 || win.isDestroyed()) return;
+    getLogger().error("[desktop] did-fail-load:", url, `${errorDescription} (${errorCode})`);
     void win.loadURL(internalPageUrl("error", { detail: `${errorDescription} (${errorCode})` }));
   });
 
   win.webContents.on("render-process-gone", (_event, details) => {
     if (details.reason === "clean-exit") return;
+    getLogger().error("[desktop] render-process-gone:", details.reason, details);
     void dialog
       .showMessageBox(win, {
         type: "error",
@@ -199,6 +218,7 @@ async function navigateToPath(config: DesktopConfig, targetPath: string) {
     if (!navigationGuard.isCurrent(requestId) || win.isDestroyed()) return;
     // -3 (ERR_ABORTED) means a newer navigation superseded this one; don't render an error.
     if (error instanceof Error && error.message.includes("(-3)")) return;
+    getLogger().error("[desktop] navigate failed:", config.webAppUrl, error);
     await win.loadURL(
       internalPageUrl("error", { detail: `无法连接服务：${config.webAppUrl}\n${String(error)}` }),
     );
@@ -283,6 +303,13 @@ function enqueueOrHandleDeepLink(rawUrl: string) {
 }
 
 async function startApp() {
+  const logger = initLogger();
+  logger.info(
+    "[desktop] app starting:",
+    `version=${app.getVersion()}`,
+    `platform=${process.platform}`,
+    `packaged=${app.isPackaged}`,
+  );
   if (process.platform === "darwin" && process.defaultApp) {
     throw new Error("请使用 pnpm dev_desktop 或 pnpm dev_desktop_online 启动桌面客户端");
   }
@@ -300,6 +327,12 @@ async function startApp() {
   const mode = resolveDesktopMode(process.env, process.argv);
   if (!app.isPackaged) loadLocalEnvFiles(mode);
   desktopConfig = resolveDesktopConfig({ ...process.env, DESKTOP_MODE: mode }, app.isPackaged);
+  logger.info(
+    "[desktop] config:",
+    `mode=${mode}`,
+    `webAppUrl=${desktopConfig.webAppUrl}`,
+    `logFile=${getLogFilePath() ?? "unknown"}`,
+  );
   await session.defaultSession.setProxy(resolveSessionProxy(app.isPackaged ? "online" : mode));
   registerWorkspaceIpc({
     userDataDir: app.getPath("userData"),
@@ -344,6 +377,14 @@ if (!hasSingleInstanceLock) {
       return { platform: process.platform, version: app.getVersion() };
     });
 
+    // 渲染进程显式上报日志（仅接受主窗口的来源），用于聊天请求等带上下文的错误记录。
+    ipcMain.on("desktop:log", (event, level: unknown, message: unknown) => {
+      if (!mainWindow || event.sender !== mainWindow.webContents) return;
+      if (level !== "info" && level !== "warn" && level !== "error") return;
+      if (typeof message !== "string" || !message) return;
+      getLogger()[level](`[renderer] ${message.slice(0, 2000)}`);
+    });
+
     ipcMain.handle("desktop:open-browser-login", async (event, nextPath: unknown) => {
       const senderUrl = event.senderFrame?.url ?? "";
       if (!mainWindow || event.sender !== mainWindow.webContents || !isInternalPageUrl(senderUrl)) {
@@ -361,7 +402,7 @@ if (!hasSingleInstanceLock) {
         await shell.openExternal(loginUrl);
         return { ok: true };
       } catch (error) {
-        console.error("[desktop] open-browser-login failed:", error);
+        getLogger().error("[desktop] open-browser-login failed:", error);
         return { ok: false, error: String(error) };
       }
     });
@@ -388,6 +429,7 @@ if (!hasSingleInstanceLock) {
 
     void startApp().catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
+      getLogger().error("[desktop] startApp failed:", error);
       dialog.showErrorBox("桌面端启动失败", message);
       app.quit();
     });

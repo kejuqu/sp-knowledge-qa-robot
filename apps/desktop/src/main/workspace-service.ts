@@ -62,6 +62,7 @@ export function createWorkspaceService(options: {
             return new Uint8Array(await response.arrayBuffer());
           },
           onProgress: (progress) => emitProgress(workspaceId, progress),
+          prune: !syncOptions?.documentIds,
         });
         store.markSynced(workspaceId, new Date().toISOString());
         return summary;

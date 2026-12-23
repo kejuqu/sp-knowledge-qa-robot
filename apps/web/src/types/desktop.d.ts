@@ -60,6 +60,8 @@ export type DesktopChatExportResult =
 export interface DesktopBridge {
   platform: string;
   openDictationSettings?: () => Promise<{ ok: boolean; error?: string }>;
+  /** 桌面端日志上报：把错误写入桌面客户端日志文件，便于事后排查。 */
+  log?: (level: "info" | "warn" | "error", message: string) => void;
   workspaces: {
     list: () => Promise<DesktopWorkspace[]>;
     pick: () => Promise<DesktopWorkspace | null>;

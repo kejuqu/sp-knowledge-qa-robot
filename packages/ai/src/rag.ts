@@ -37,7 +37,7 @@ function formatContext(docs: Document[]) {
   return docs.map((d, i) => `[资料${i + 1}] ${d.pageContent}`).join("\n\n");
 }
 
-function toCitations(results: Array<[Document, number]>): RagCitation[] {
+export function toCitations(results: Array<[Document, number]>): RagCitation[] {
   const seen = new Set<string>();
   const out: RagCitation[] = [];
   for (const [d, score] of results) {

@@ -17,6 +17,7 @@ export default defineConfig([
     ".agents/**",
     ".codex/**",
     ".claude/**",
+    ".superpowers/**",
     ".migration-backups/**",
     "supabase/.temp/**",
   ]),

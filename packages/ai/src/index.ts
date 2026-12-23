@@ -8,3 +8,5 @@ export * from "./excel-preview";
 export * from "./docx-preview";
 export * from "./export-intent";
 export * from "./transcript-correction";
+export * from "./workspace-tools";
+export * from "./workspace-agent";

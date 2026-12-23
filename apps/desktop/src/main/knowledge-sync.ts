@@ -48,14 +48,42 @@ function sanitizeFilename(raw: string, fallbackId: string): string {
   return cleaned || `${fallbackId}.bin`;
 }
 
-function allocateFilenames(docs: SyncDocumentItem[]): Map<string, string> {
-  const used = new Set<string>();
+function isAllocatedFilename(base: string, filename: string): boolean {
+  if (filename === base) return true;
+  const ext = path.extname(base);
+  const stem = base.slice(0, base.length - ext.length);
+  const prefix = `${stem}-`;
+  if (!filename.startsWith(prefix) || !filename.endsWith(ext)) return false;
+  const counter = filename.slice(prefix.length, filename.length - ext.length);
+  return /^\d+$/.test(counter) && Number(counter) >= 2;
+}
+
+function allocateFilenames(
+  docs: SyncDocumentItem[],
+  previous: SyncManifest,
+  prune: boolean,
+): Map<string, string> {
+  const selectedIds = new Set(docs.map((doc) => doc.id));
+  const used = new Set(
+    prune
+      ? []
+      : Object.entries(previous.documents)
+          .filter(([id]) => !selectedIds.has(id))
+          .map(([, entry]) => entry.filename.toLowerCase()),
+  );
   const result = new Map<string, string>();
   for (const doc of docs) {
     const base = sanitizeFilename(doc.filename, doc.id);
     const ext = path.extname(base);
     const stem = base.slice(0, base.length - ext.length);
-    let candidate = base;
+    const previousFilename = previous.documents[doc.id]?.filename;
+    let candidate =
+      !prune &&
+      previousFilename &&
+      isAllocatedFilename(base, previousFilename) &&
+      !used.has(previousFilename.toLowerCase())
+        ? previousFilename
+        : base;
     let counter = 2;
     while (used.has(candidate.toLowerCase())) {
       candidate = `${stem}-${counter}${ext}`;
@@ -97,22 +125,34 @@ function removeQuietly(filePath: string): boolean {
   return false;
 }
 
+function canonicalPath(filePath: string): string {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
+
 export async function syncKnowledgeBase(options: {
   workspacePath: string;
   listDocuments: () => Promise<SyncDocumentItem[]>;
   downloadDocument: (downloadUrl: string) => Promise<Uint8Array>;
   onProgress?: (progress: SyncProgress) => void;
+  prune?: boolean;
 }): Promise<SyncSummary> {
-  const { workspacePath, listDocuments, downloadDocument, onProgress } = options;
+  const { workspacePath, listDocuments, downloadDocument, onProgress, prune = true } = options;
   const targetDir = path.join(workspacePath, "knowledge-base");
   fs.mkdirSync(targetDir, { recursive: true });
 
   const allDocs = await listDocuments();
   const docs = allDocs.filter((d) => d.status === "ready" && Boolean(d.downloadUrl));
-  const filenames = allocateFilenames(docs);
   const manifestPath = path.join(targetDir, MANIFEST_FILE);
   const previous = readManifest(manifestPath);
-  const nextManifest: SyncManifest = { version: 1, documents: {} };
+  const filenames = allocateFilenames(docs, previous, prune);
+  const nextManifest: SyncManifest = {
+    version: 1,
+    documents: prune ? {} : { ...previous.documents },
+  };
 
   const summary: SyncSummary = {
     total: docs.length,
@@ -128,13 +168,11 @@ export async function syncKnowledgeBase(options: {
   const activeOldFiles = new Set<string>();
   for (const doc of docs) {
     const old = previous.documents[doc.id];
-    if (old && old.filename !== filenames.get(doc.id)) {
-      if (removeQuietly(path.join(targetDir, old.filename))) summary.removed += 1;
-    }
     if (old) activeOldFiles.add(old.filename);
   }
 
   let completed = 0;
+  const renamedOldFiles = new Set<string>();
   for (const doc of docs) {
     const filename = filenames.get(doc.id)!;
     const targetPath = path.join(targetDir, filename);
@@ -151,8 +189,12 @@ export async function syncKnowledgeBase(options: {
       } else {
         const bytes = await downloadDocument(doc.downloadUrl!);
         writeFileAtomic(targetPath, bytes);
-        if (prev) summary.updated += 1;
-        else summary.downloaded += 1;
+        if (prev) {
+          summary.updated += 1;
+          if (prev.filename !== filename) renamedOldFiles.add(prev.filename);
+        } else {
+          summary.downloaded += 1;
+        }
       }
       nextManifest.documents[doc.id] = { filename, sizeBytes: doc.sizeBytes };
     } catch (error) {
@@ -168,10 +210,24 @@ export async function syncKnowledgeBase(options: {
     }
   }
 
-  // 清理服务端已删除（或不再就绪）的受管文档
-  for (const [id, entry] of Object.entries(previous.documents)) {
-    if (!nextManifest.documents[id] && !activeOldFiles.has(entry.filename)) {
-      if (removeQuietly(path.join(targetDir, entry.filename))) summary.removed += 1;
+  const currentPaths = new Set(
+    Object.values(nextManifest.documents).map((entry) =>
+      canonicalPath(path.join(targetDir, entry.filename)),
+    ),
+  );
+  for (const oldFilename of renamedOldFiles) {
+    const oldPath = path.join(targetDir, oldFilename);
+    if (!currentPaths.has(canonicalPath(oldPath)) && removeQuietly(oldPath)) {
+      summary.removed += 1;
+    }
+  }
+
+  // 清理服务端已删除（或不再就绪）的受管文档；局部同步保留未选中项
+  if (prune) {
+    for (const [id, entry] of Object.entries(previous.documents)) {
+      if (!nextManifest.documents[id] && !activeOldFiles.has(entry.filename)) {
+        if (removeQuietly(path.join(targetDir, entry.filename))) summary.removed += 1;
+      }
     }
   }
 
