@@ -1,6 +1,6 @@
 "use client";
 import { useI18n } from "@kqa/i18n";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Component, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@kqa/ui/components/button";
 import { Skeleton } from "@kqa/ui/components/skeleton";
@@ -339,6 +339,29 @@ function scrollPreviewTarget(target: Element | null) {
     behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
   });
 }
+
+/**
+ * Markdown 渲染错误边界：markdown 源文件默认用 MessageMarkdown 渲染，
+ * 任一段落渲染抛错时整体回退到纯文本渲染，保证预览永远可用。
+ */
+class MarkdownRenderBoundary extends Component<
+  { fallback: React.ReactNode; children: React.ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error("[document-preview] markdown 渲染失败，回退到纯文本：", error);
+  }
+
+  render() {
+    return this.state.hasError ? this.props.fallback : this.props.children;
+  }
+}
 /** Tab2：原文件预览。HTML/docx 走消毒 HTML + sandbox iframe；文本类支持段落高亮。 */
 function FilePreview({ citation, chunks }: { citation: CitationChunk; chunks: CitationChunk[] }) {
   const { t } = useI18n();
@@ -389,7 +412,7 @@ function FilePreview({ citation, chunks }: { citation: CitationChunk; chunks: Ci
     const container =
       previewType === "markdown" ? textContainerRef.current : preContainerRef.current;
     const frame = requestAnimationFrame(() =>
-      scrollPreviewTarget(container?.querySelector("mark") ?? null),
+      scrollPreviewTarget(container?.querySelector("[data-citation-hit], mark") ?? null),
     );
     return () => cancelAnimationFrame(frame);
   }, [previewType, textContent, needles]);
@@ -420,21 +443,41 @@ function FilePreview({ citation, chunks }: { citation: CitationChunk; chunks: Ci
   }
   if (previewType === "markdown") {
     const segments = buildHighlightSegments(textContent, needles);
-    return (
-      <div ref={textContainerRef}>
+    // 纯文本回退：markdown 渲染抛错时改用 <mark> 高亮的纯文本渲染，预览永远可用。
+    const plainFallback = (
+      <pre
+        ref={preContainerRef}
+        className="whitespace-pre-wrap break-words font-sans text-sm leading-6 text-foreground"
+      >
         {segments.map((segment, index) =>
           segment.highlight ? (
-            <mark
-              key={index}
-              className="rounded-sm bg-yellow-200/70 px-0.5 text-inherit dark:bg-yellow-500/40"
-            >
+            <mark key={index} className="rounded-sm bg-primary/20 px-0.5 text-inherit">
               {segment.text}
             </mark>
           ) : (
-            <MessageMarkdown key={index} content={segment.text} />
+            segment.text
           ),
         )}
-      </div>
+      </pre>
+    );
+    return (
+      <MarkdownRenderBoundary key={citation.documentId} fallback={plainFallback}>
+        <div ref={textContainerRef}>
+          {segments.map((segment, index) =>
+            segment.highlight ? (
+              <div
+                key={index}
+                data-citation-hit
+                className="rounded-sm bg-primary/10 px-2 py-0.5 ring-1 ring-inset ring-primary/30"
+              >
+                <MessageMarkdown content={segment.text} />
+              </div>
+            ) : (
+              <MessageMarkdown key={index} content={segment.text} />
+            ),
+          )}
+        </div>
+      </MarkdownRenderBoundary>
     );
   }
   const segments = buildHighlightSegments(textContent, needles);

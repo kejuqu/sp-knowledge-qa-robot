@@ -1368,9 +1368,9 @@ function ThinkingIndicator() {
       aria-label={t("正在思考")}
     >
       <div aria-hidden="true" className="flex flex-col gap-3">
-        <Skeleton className="h-3 w-4/5 motion-reduce:animate-none" />
-        <Skeleton className="h-3 w-full motion-reduce:animate-none" />
-        <Skeleton className="h-3 w-3/5 motion-reduce:animate-none" />
+        <Skeleton className="h-3 w-4/5" />
+        <Skeleton className="h-3 w-full" />
+        <Skeleton className="h-3 w-3/5" />
       </div>
     </div>
   );

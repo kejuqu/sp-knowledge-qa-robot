@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AIMessage, AIMessageChunk, ToolMessage, type BaseMessage } from "@langchain/core/messages";
+import { AIMessage, AIMessageChunk, HumanMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import {
   WORKSPACE_TOOL_DEFINITIONS,
   parseToolLoopMessages,
@@ -152,6 +152,61 @@ test("bindTools 收到 OpenAI 协议的工具定义（type=function 且函数字
   );
 });
 
+test("新消息先自动检索并注入资料，即使模型不调用工具 done 也带引用", async () => {
+  const model = new FakeToolModel([[textChunk("根据资料回答")]]);
+  const queries: string[] = [];
+  const events = await collectEvents(
+    streamWorkspaceAgent({
+      model,
+      history: [],
+      userMessage: "调休情况有哪些？",
+      searchKnowledge: async (query) => {
+        queries.push(query);
+        return { context: "调休资料", citations: [citation] };
+      },
+    }),
+  );
+
+  assert.deepEqual(queries, ["调休情况有哪些？"]);
+  const firstCallMessages = model.calls[0];
+  const human = firstCallMessages.find((message) => message instanceof HumanMessage);
+  assert.ok(human, "应注入携带检索资料的用户消息");
+  assert.match(String(human.content), /检索资料：/);
+  assert.match(String(human.content), /调休资料/);
+  const doneEvent = events.at(-1);
+  if (doneEvent?.type !== "done") assert.fail("应以 done 事件结束");
+  assert.deepEqual(doneEvent.citations, [citation], "自动检索的引用必须进入 done");
+});
+
+test("续跑（无新消息）不重复自动检索，仅从 turnMessages 恢复引用", async () => {
+  const model = new FakeToolModel([[textChunk("完成")]]);
+  const queries: string[] = [];
+  const events = await collectEvents(
+    streamWorkspaceAgent({
+      model,
+      history: [{ role: "user", content: "调休情况有哪些？" }],
+      turnMessages: [
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [{ id: "c1", name: "list_workspaces", args: {} }],
+        },
+        { role: "tool", toolCallId: "c1", name: "list_workspaces", content: "[]" },
+      ],
+      searchKnowledge: async (query) => {
+        queries.push(query);
+        return { context: "", citations: [] };
+      },
+    }),
+  );
+
+  assert.deepEqual(queries, [], "续跑不应再发起检索");
+  const human = model.calls[0].find((message) => message instanceof HumanMessage);
+  assert.ok(human, "历史用户消息应保留");
+  assert.doesNotMatch(String(human.content), /检索资料：/);
+  assert.equal(events.at(-1)?.type, "done");
+});
+
 test("turnMessages 校验拒绝越权角色、未知工具、超长数组和工具结果", () => {
   const valid: ToolLoopMessage[] = [
     {
@@ -269,7 +324,7 @@ test("云端检索后暂停本地工具，并无状态续跑、保留去重引�
     }),
   );
 
-  assert.deepEqual(queries, ["报销"]);
+  assert.deepEqual(queries, ["整理报销资料并列出工作目录", "报销"]);
   assert.deepEqual(
     initialEvents
       .filter((event) => event.type === "tool_step")
@@ -315,7 +370,11 @@ test("云端检索后暂停本地工具，并无状态续跑、保留去重引�
     }),
   );
 
-  assert.deepEqual(queries, ["报销"], "续跑不应重复执行已完成的云端工具");
+  assert.deepEqual(
+    queries,
+    ["整理报销资料并列出工作目录", "报销"],
+    "续跑不应重复执行已完成的云端工具",
+  );
   assert.deepEqual(
     resumedEvents.filter((event) => event.type === "delta"),
     [
@@ -354,7 +413,7 @@ test("缺失 query 或幻觉工具会回传错误 ToolMessage，且最多推理�
       );
 
       assert.equal(model.calls.length, 6);
-      assert.equal(searchCount, 0);
+      assert.equal(searchCount, 1, "仅首轮自动检索一次，模型自身不应再发起检索");
       assert.ok(!events.some((event) => event.type === "done"));
       const secondRoundMessages = model.calls[1];
       const errorMessage = secondRoundMessages.at(-1);
@@ -400,7 +459,7 @@ test("分片流式工具参数在拼接后正常执行", async () => {
     }),
   );
 
-  assert.deepEqual(queries, ["报销"]);
+  assert.deepEqual(queries, ["检索报销", "报销"]);
   assert.equal(model.calls.length, 2);
   assert.deepEqual(events.at(-1), {
     type: "done",
@@ -443,7 +502,7 @@ test("malformed JSON 和非对象流式参数会生成匹配的错误 ToolMessag
       );
 
       assert.equal(model.calls.length, 2, "模型应收到错误结果并获得纠正机会");
-      assert.equal(searchCount, 0);
+      assert.equal(searchCount, 1, "仅首轮自动检索一次，模型自身不应再发起检索");
       const secondRoundMessages = model.calls[1];
       const assistant = secondRoundMessages.at(-2);
       const errorMessage = secondRoundMessages.at(-1);
@@ -583,7 +642,7 @@ test("并行调用先完成云端与校验结果，暂停时只保留一个待�
     }),
   );
 
-  assert.deepEqual(queries, ["报销"]);
+  assert.deepEqual(queries, ["并行处理", "报销"]);
   const clientEvent = initialEvents.find((event) => event.type === "client_tool_call");
   if (clientEvent?.type !== "client_tool_call") assert.fail("应暂停第一个合法客户端调用");
   assert.equal(clientEvent.toolCallId, "c1");

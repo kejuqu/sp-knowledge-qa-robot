@@ -291,6 +291,36 @@ html[data-panel-resizing] body {
   }
 }
 
+/* 加载骨架屏：高光扫过（1.4s 线性），比默认 pulse 的 2s 明暗呼吸更有"进行中"的体感；
+   只叠加一层渐变高光，尊重减弱动效偏好。 */
+@keyframes skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    transparent 40%,
+    color-mix(in srgb, var(--foreground) 7%, transparent) 50%,
+    transparent 60%
+  );
+  background-size: 200% 100%;
+  background-repeat: no-repeat;
+  animation: skeleton-shimmer 1.4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-shimmer {
+    animation: none;
+    background-image: none;
+  }
+}
+
 /* 聊天区继承全局主题，输入框使用卡片背景。 */
 .chat-page {
   background: var(--background);
