@@ -4,7 +4,7 @@ import { usePermission } from "@/components/tenant-role";
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 /** 前端可选择的文件类型（与服务端 @kqa/ai 的 SUPPORTED_EXTENSIONS 对齐） */
-export const ACCEPT_STRING = ".txt,.md,.markdown,.html,.htm,.pdf,.docx";
+export const ACCEPT_STRING = ".txt,.md,.markdown,.html,.htm,.pdf,.docx,.xlsx";
 export interface UploadTask {
   id: string;
   name: string;

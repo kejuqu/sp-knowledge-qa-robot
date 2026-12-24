@@ -1,4 +1,18 @@
+import type { ClientToolName, ToolLoopMessage } from "@kqa/ai";
 import type { DesktopChatExportFormat } from "../types/desktop";
+
+export interface ClientToolCallEvent {
+  toolCallId: string;
+  name: ClientToolName;
+  args: Record<string, unknown>;
+  turnMessages: ToolLoopMessage[];
+}
+
+export interface ToolStepEvent {
+  name: string;
+  status: "running" | "done";
+  summary?: string;
+}
 
 export interface ChatStreamMeta {
   conversationId: string | null;
@@ -13,6 +27,54 @@ export interface ChatExportRequestEvent {
   hasDraft?: boolean;
 }
 
+const WORKSPACE_TOOL_NAMES = new Set<string>([
+  "search_knowledge_base",
+  "list_workspaces",
+  "sync_documents",
+  "export_workspace_document",
+  "open_workspace_location",
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isWorkspaceToolName(value: unknown): value is ClientToolName | "search_knowledge_base" {
+  return typeof value === "string" && WORKSPACE_TOOL_NAMES.has(value);
+}
+
+function isToolLoopMessage(value: unknown): value is ToolLoopMessage {
+  if (!isRecord(value)) return false;
+  if (value.role === "assistant") {
+    return (
+      typeof value.content === "string" &&
+      Array.isArray(value.toolCalls) &&
+      value.toolCalls.every(
+        (call) =>
+          isRecord(call) &&
+          typeof call.id === "string" &&
+          isWorkspaceToolName(call.name) &&
+          isRecord(call.args),
+      )
+    );
+  }
+  if (value.role === "tool") {
+    return (
+      typeof value.toolCallId === "string" &&
+      isWorkspaceToolName(value.name) &&
+      typeof value.content === "string"
+    );
+  }
+  return false;
+}
+
+function parseClientToolTurnMessages(value: unknown): ToolLoopMessage[] {
+  if (!Array.isArray(value) || !value.every(isToolLoopMessage)) {
+    throw new Error("client_tool_call turnMessages 格式无效");
+  }
+  return value;
+}
+
 /** Parse the chat NDJSON stream, handling meta and event lines coalesced in a single chunk. */
 export async function readChatNdjsonStream(
   body: ReadableStream<Uint8Array>,
@@ -21,6 +83,8 @@ export async function readChatNdjsonStream(
     onDelta: (content: string) => void;
     onExportRequest: (event: ChatExportRequestEvent) => void;
     onExportDelta?: (content: string) => void;
+    onToolStep?: (event: ToolStepEvent) => void;
+    onClientToolCall?: (event: ClientToolCallEvent) => void;
     errorFallbackMessage?: string;
   },
 ): Promise<void> {
@@ -61,12 +125,41 @@ export async function readChatNdjsonStream(
           type: string;
           content?: string;
           message?: string;
-          format?: DesktopChatExportFormat;
+          code?: string;
           title?: string;
+          format?: DesktopChatExportFormat;
           hasDraft?: boolean;
+          name?: string;
+          status?: "running" | "done";
+          summary?: string;
+          toolCallId?: string;
+          args?: Record<string, unknown>;
+          turnMessages?: unknown;
         };
         if (event.type === "error") {
-          throw new Error(event.message || handlers.errorFallbackMessage || "发送失败，请稍后重试");
+          const message =
+            event.message || handlers.errorFallbackMessage || "发送失败，请稍后重试";
+          const error = new Error(event.title ? `${event.title}: ${message}` : message) as Error & {
+            code?: string;
+          };
+          if (event.code) error.code = event.code;
+          throw error;
+        }
+        if (event.type === "tool_step") {
+          handlers.onToolStep?.({
+            name: event.name ?? "",
+            status: event.status ?? "running",
+            ...(event.summary !== undefined ? { summary: event.summary } : {}),
+          });
+        }
+        if (event.type === "client_tool_call") {
+          const turnMessages = parseClientToolTurnMessages(event.turnMessages);
+          handlers.onClientToolCall?.({
+            toolCallId: event.toolCallId ?? "",
+            name: event.name as ClientToolName,
+            args: event.args ?? {},
+            turnMessages,
+          });
         }
         if (event.type === "export_delta") {
           handlers.onExportDelta?.(event.content ?? "");

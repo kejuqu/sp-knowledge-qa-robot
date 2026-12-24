@@ -17,6 +17,8 @@ export interface DesktopBridge {
   openBrowserLogin: (nextPath: string) => Promise<{ ok: boolean; error?: string }>;
   openDictationSettings: () => Promise<{ ok: boolean; error?: string }>;
   onDeepLink: (callback: (url: string) => void) => () => void;
+  /** 向主进程日志文件写入一行（仅桌面端有效），用于把聊天请求等错误写入桌面日志。 */
+  log: (level: "info" | "warn" | "error", message: string) => void;
   workspaces: {
     list: () => Promise<WorkspaceDirectory[]>;
     pick: () => Promise<WorkspaceDirectory | null>;
@@ -44,6 +46,7 @@ const bridge: DesktopBridge = {
     ipcRenderer.on("deeplink:received", listener);
     return () => ipcRenderer.removeListener("deeplink:received", listener);
   },
+  log: (level, message) => ipcRenderer.send("desktop:log", level, message),
   workspaces: {
     list: () => ipcRenderer.invoke("desktop:workspace:list"),
     pick: () => ipcRenderer.invoke("desktop:workspace:pick"),

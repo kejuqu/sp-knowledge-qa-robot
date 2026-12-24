@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { documentSha256 } from "./document-file.ts";
-import { getDocumentMimeType } from "./utils/document.ts";
+import { getDocumentMimeType, getPreviewType } from "./utils/document.ts";
 
 test("SHA-256 对原始字节计算，内容相同不受文件名影响", () => {
   assert.equal(
@@ -27,5 +27,24 @@ test("浏览器 MIME 缺失或通用时按上传格式规范化保存", () => {
     getDocumentMimeType("document.docx", "application/octet-stream"),
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   );
+  assert.equal(
+    getDocumentMimeType("报表.XLSX", ""),
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  );
+  assert.equal(
+    getDocumentMimeType(
+      "报表.xlsx",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ),
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  );
   assert.equal(getDocumentMimeType("document.txt", ""), "text/plain");
+});
+
+test("Excel MIME 类型走 HTML 表格预览，未知类型回退纯文本", () => {
+  assert.equal(
+    getPreviewType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    "xlsx",
+  );
+  assert.equal(getPreviewType("application/octet-stream"), "text");
 });

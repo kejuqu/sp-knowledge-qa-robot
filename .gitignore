@@ -16,3 +16,5 @@ supabase/.temp/
 .env.*.local
 .env.**
 env-production
+# 服务端错误日志（按天滚动，仅保留近 6 天）
+apps/web/logs/

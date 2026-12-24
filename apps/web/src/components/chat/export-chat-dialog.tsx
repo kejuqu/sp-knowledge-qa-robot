@@ -208,6 +208,8 @@ export function ExportChatDialog({
   initialFormat = "docx",
   initialTitle,
   draft,
+  onCancel,
+  onSaved,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -217,6 +219,8 @@ export function ExportChatDialog({
   initialFormat?: DesktopChatExportFormat;
   initialTitle?: string;
   draft?: string;
+  onCancel?: () => void;
+  onSaved?: (saved: { fileName: string; filePath: string; workspaceId: string }) => void;
 }) {
   const { t } = useI18n();
   const bridge = getDesktopBridge();
@@ -335,7 +339,13 @@ export function ExportChatDialog({
         setError(result.error);
         return;
       }
-      setSaved({ fileName: result.fileName, filePath: result.filePath, workspaceId: outcome.pickedWorkspace?.id ?? values.workspaceId });
+      const savedResult = {
+        fileName: result.fileName,
+        filePath: result.filePath,
+        workspaceId: outcome.pickedWorkspace?.id ?? values.workspaceId,
+      };
+      setSaved(savedResult);
+      onSaved?.(savedResult);
     } catch (err) {
       setError(t(formatChatExportError(err)));
     } finally {
@@ -354,8 +364,14 @@ export function ExportChatDialog({
     }
   }
 
+  function handleOpenChange(next: boolean) {
+    if (exporting) return;
+    onOpenChange(next);
+    if (!next && !saved) onCancel?.();
+  }
+
   return (
-    <Dialog open={open} onOpenChange={(next) => (!exporting ? onOpenChange(next) : undefined)}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t("导出到工作空间")}</DialogTitle>
@@ -379,7 +395,7 @@ export function ExportChatDialog({
               </p>
             )}
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
                 {t("关闭")}
               </Button>
               <Button type="button" onClick={() => void handleOpenFile()}>

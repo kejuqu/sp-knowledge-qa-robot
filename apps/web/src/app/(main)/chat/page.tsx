@@ -1,6 +1,7 @@
 "use client";
 /* eslint-disable react-hooks/refs -- renderIds/liveRenderId intentionally keep optimistic message keys stable during render across server reconciliation. */
 import { useI18n } from "@kqa/i18n";
+import type { ToolLoopMessage } from "@kqa/ai";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -48,11 +49,23 @@ import { useSidebar } from "@kqa/ui/components/sidebar";
 import { cn } from "@kqa/ui/lib/utils";
 import { getDesktopBridge, useIsDesktop } from "@/lib/use-desktop";
 import { ExportChatDialog } from "@/components/chat/export-chat-dialog";
+import { ChatToolSteps } from "@/components/chat/chat-tool-steps";
+import { SyncDocumentsCard } from "@/components/chat/sync-documents-card";
 import {
   SystemDictationDialog,
   type DictationGuideReason,
 } from "@/components/chat/system-dictation-dialog";
-import { readChatNdjsonStream } from "@/lib/chat-stream";
+import {
+  readChatNdjsonStream,
+  type ClientToolCallEvent,
+  type ToolStepEvent,
+} from "@/lib/chat-stream";
+import {
+  buildCancelledToolResult,
+  buildWorkspaceToolResult,
+  executeReadOnlyWorkspaceTool,
+  isReadOnlyWorkspaceTool,
+} from "@/lib/chat-workspace-tools";
 import { useSpeechRecognition } from "@/lib/use-speech-recognition";
 import { joinTranscript, replaceLastVoiceSegment } from "@/lib/speech-transcript";
 import { isPermissionError, shouldShowDictationGuide } from "@/lib/os-dictation";
@@ -81,6 +94,31 @@ interface ActiveCitation {
   documentId: string;
   revision: number;
 }
+interface ExportDialogState {
+  open: boolean;
+  token: number;
+  conversationId: string | null;
+  answerId?: string;
+  initialScope?: ExportScope;
+  format?: DesktopChatExportFormat;
+  title?: string;
+  draft?: string;
+  toolCallId?: string;
+}
+interface SyncConfirmationState {
+  token: number;
+  workspaceName?: string;
+  documentCount?: number;
+  syncing: boolean;
+}
+const EXPORT_FORMATS = new Set<DesktopChatExportFormat>([
+  "docx",
+  "pdf",
+  "md",
+  "txt",
+  "html",
+  "xlsx",
+]);
 const PANEL_MIN_WIDTH = 280;
 const PANEL_MAX_WIDTH = 800;
 const PANEL_WIDTH_STORAGE_KEY = "kqa.citation-panel-width";
@@ -160,23 +198,70 @@ function ChatContent() {
   const [selectedKnowledgeBaseIds, setSelectedKnowledgeBaseIds] = useState<string[]>([]);
   const [activeCitations, setActiveCitations] = useState<ActiveCitation | null>(null);
   const isDesktop = useIsDesktop();
-  const [exportDialog, setExportDialog] = useState<{
-    open: boolean;
-    conversationId: string | null;
-    answerId?: string;
-    initialScope?: ExportScope;
-    format?: DesktopChatExportFormat;
-    title?: string;
-    draft?: string;
-  }>({ open: false, conversationId: null });
+  const [toolSteps, setToolSteps] = useState<ToolStepEvent[]>([]);
+  const [syncConfirmation, setSyncConfirmation] = useState<SyncConfirmationState | null>(null);
+  const [exportDialog, setExportDialog] = useState<ExportDialogState>({
+    open: false,
+    token: 0,
+    conversationId: null,
+  });
+  const exportDialogToken = useRef(0);
+  const toolInteractionToken = useRef(0);
+  const streamConversationId = useRef(activeConversationId);
+  const pendingSyncConfirmation = useRef<{
+    token: number;
+    settle: (confirmed: boolean) => void;
+  } | null>(null);
+  const pendingExportTool = useRef<{
+    token: number;
+    call: ClientToolCallEvent;
+    settle: (result: ToolLoopMessage) => void;
+  } | null>(null);
   const [exportDialogOwner, setExportDialogOwner] = useState(activeConversationId);
   if (exportDialogOwner !== activeConversationId) {
     setExportDialogOwner(activeConversationId);
-    setExportDialog((prev) => ({ ...prev, open: false }));
+    const isOwnToolConversation =
+      streaming && exportDialog.toolCallId && activeConversationId === streamConversationId.current;
+    if (!isOwnToolConversation) {
+      setExportDialog((prev) => ({ ...prev, open: false }));
+    }
   }
   useEffect(() => {
     setActiveCitations(null);
+    if (activeConversationId === streamConversationId.current) return;
+    if (abortRequest.current && getDesktopBridge()) abortRequest.current.abort();
+    if (!pendingSyncConfirmation.current && !pendingExportTool.current) return;
+    abortRequest.current?.abort();
+    pendingSyncConfirmation.current?.settle(false);
+    const pending = pendingExportTool.current;
+    if (pending) pending.settle(buildCancelledToolResult(pending.call));
   }, [activeConversationId]);
+
+  function showExportDialog(values: Omit<ExportDialogState, "open" | "token">) {
+    if (!values.toolCallId && (pendingSyncConfirmation.current || pendingExportTool.current)) {
+      abortRequest.current?.abort();
+      pendingSyncConfirmation.current?.settle(false);
+      const pending = pendingExportTool.current;
+      if (pending) cancelExportTool(pending.token);
+    }
+    const token = ++exportDialogToken.current;
+    setExportDialog({ ...values, open: true, token });
+    return token;
+  }
+
+  function completeExportTool(token: number, saved: { fileName: string; filePath: string }) {
+    const pending = pendingExportTool.current;
+    if (!pending || pending.token !== token) return;
+    pending.settle(buildWorkspaceToolResult(pending.call, { ok: true, ...saved }));
+  }
+
+  function cancelExportTool(token: number) {
+    const pending = pendingExportTool.current;
+    if (!pending || pending.token !== token) return;
+    setExportDialog((current) => (current.token === token ? { ...current, open: false } : current));
+    pending.settle(buildCancelledToolResult(pending.call));
+  }
+
   const [panelWidth, setPanelWidth] = useState(readStoredPanelWidth);
   const formRef = useRef<HTMLFormElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -311,6 +396,7 @@ function ChatContent() {
     const pendingId = `pending-${createPendingMessageId()}`;
     liveRenderId.current = `${pendingId}-answer`;
     const requestConversationId = activeConversationId;
+    streamConversationId.current = requestConversationId;
     setSettledMessageAnchor(null);
     setInput("");
     if (editMessageId) setActiveCitations(null);
@@ -337,82 +423,306 @@ function ChatContent() {
       ]);
     setStreaming(true);
     setLiveAnswer("");
+    setToolSteps([]);
+    setSyncConfirmation(null);
     let resolvedConversationId = requestConversationId;
     let resolvedUserMessageId = editMessageId;
     try {
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        signal: abort.signal,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          editMessageId,
-          conversationId: requestConversationId,
-          message,
-          client: getDesktopBridge() ? "desktop" : undefined,
-          // 未指定文档时省略筛选，检索全部可访问知识；空数组会让后端跳过召回。
-          documentIds: selectedKnowledgeBaseIds.length ? selectedKnowledgeBaseIds : undefined,
-        }),
-      });
-      if (!res.ok || !res.body) {
-        const data = await res.json().catch(() => null);
-        throw new Error(data?.error ?? t("发送失败，请稍后重试"));
-      }
+      const bridge = getDesktopBridge();
+      // 桌面端：把聊天请求的关键节点写入桌面日志文件，出错后可对照时间线排查。
+      const desktopLog = (level: "info" | "warn" | "error", text: string) =>
+        bridge?.log?.(level, text);
       let exportOnly = false;
       let answer = "";
       let exportDraft = "";
-      await readChatNdjsonStream(res.body, {
-        errorFallbackMessage: t("发送失败，请稍后重试"),
-        onMeta: (meta) => {
-          exportOnly = meta.exportOnly === true;
-          if (exportOnly) {
-            // 导出指令未落库：仅移除乐观用户气泡并渲染导出确认卡片。
-            setPendingMessages((current) => current.filter((pending) => pending.id !== pendingId));
-            return;
-          }
-          if (!meta.conversationId || !meta.userMessageId) return;
-          const metaConvId = meta.conversationId;
-          const metaUserMessageId = meta.userMessageId;
-          resolvedConversationId = metaConvId;
-          resolvedUserMessageId = metaUserMessageId;
-          if (!editMessageId) renderIds.current.set(metaUserMessageId, pendingId);
-          if (editMessageId)
-            void queryClient.invalidateQueries({ queryKey: ["messages", metaConvId] });
-          setPendingMessages((current) =>
-            current.map((pending) =>
-              pending.id === pendingId
-                ? {
-                    ...pending,
-                    conversationId: metaConvId,
-                    serverMessageId: metaUserMessageId,
-                  }
-                : pending,
-            ),
-          );
-          if (!requestConversationId) {
-            window.history.replaceState(null, "", `/chat?id=${encodeURIComponent(metaConvId)}`);
-            setActiveConversation(metaConvId);
-          }
-        },
-        onExportDelta: (chunk) => {
-          exportDraft += chunk;
-          answer += chunk;
-          setLiveAnswer(answer);
-        },
-        onExportRequest: (event) => {
-          setExportDialog({
-            open: true,
-            conversationId: event.conversationId,
-            initialScope: event.hasDraft ? "summary" : "conversation",
-            format: event.format,
-            title: event.title,
-            draft: event.hasDraft && exportDraft.trim() ? exportDraft : undefined,
+      // 流式 delta 每个 chunk 都触发全量 markdown 重渲染，节流到每 50ms 合并一次；
+      // 流结束（含出错/中断）时在 finally 里强制 flush 尾巴，避免最后一段延迟显示。
+      const LIVE_ANSWER_THROTTLE_MS = 50;
+      let liveAnswerFlushTimer: number | null = null;
+      const flushLiveAnswer = () => {
+        liveAnswerFlushTimer = null;
+        setLiveAnswer(answer);
+      };
+      const scheduleLiveAnswer = () => {
+        if (liveAnswerFlushTimer !== null) return;
+        liveAnswerFlushTimer = window.setTimeout(flushLiveAnswer, LIVE_ANSWER_THROTTLE_MS);
+      };
+      let nextToolStepIndex = 0;
+      const clientToolStepIndexes = new Map<string, number>();
+      const appendToolStep = (event: ToolStepEvent) => {
+        const index = nextToolStepIndex++;
+        setToolSteps((current) => {
+          const next = [...current];
+          next[index] = event;
+          return next;
+        });
+        return index;
+      };
+      const updateClientToolStep = (
+        call: ClientToolCallEvent,
+        update: Partial<Omit<ToolStepEvent, "name">>,
+      ) => {
+        const index = clientToolStepIndexes.get(call.toolCallId);
+        if (index === undefined) return;
+        setToolSteps((current) => {
+          const step = current[index];
+          if (!step) return current;
+          const next = [...current];
+          next[index] = { ...step, ...update };
+          return next;
+        });
+      };
+
+      async function runChatRequest(
+        body: Record<string, unknown>,
+      ): Promise<ClientToolCallEvent | null> {
+        desktopLog(
+          "info",
+          `[chat] request start conversationId=${typeof body.conversationId === "string" ? body.conversationId : "new"}`,
+        );
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          signal: abort.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok || !res.body) {
+          const data = await res.json().catch(() => null);
+          desktopLog("error", `[chat] HTTP ${res.status}: ${JSON.stringify(data) ?? "empty body"}`);
+          const description =
+            data?.error?.description ??
+            (typeof data?.error === "string" ? data.error : null) ??
+            t("发送失败，请稍后重试");
+          throw new Error(description);
+        }
+        let pendingCall: ClientToolCallEvent | null = null;
+        try {
+          await readChatNdjsonStream(res.body, {
+            errorFallbackMessage: t("发送失败，请稍后重试"),
+            onMeta: (meta) => {
+              exportOnly = meta.exportOnly === true;
+              if (exportOnly) {
+                // 导出指令未落库：仅移除乐观用户气泡并渲染导出确认卡片。
+                setPendingMessages((current) =>
+                  current.filter((pending) => pending.id !== pendingId),
+                );
+                return;
+              }
+              if (!meta.conversationId || !meta.userMessageId) return;
+              desktopLog("info", `[chat] stream meta conversationId=${meta.conversationId}`);
+              const metaConvId = meta.conversationId;
+              const metaUserMessageId = meta.userMessageId;
+              resolvedConversationId = metaConvId;
+              streamConversationId.current = metaConvId;
+              resolvedUserMessageId = metaUserMessageId;
+              if (!editMessageId) renderIds.current.set(metaUserMessageId, pendingId);
+              if (editMessageId)
+                void queryClient.invalidateQueries({ queryKey: ["messages", metaConvId] });
+              setPendingMessages((current) =>
+                current.map((pending) =>
+                  pending.id === pendingId
+                    ? {
+                        ...pending,
+                        conversationId: metaConvId,
+                        serverMessageId: metaUserMessageId,
+                      }
+                    : pending,
+                ),
+              );
+              if (!requestConversationId) {
+                window.history.replaceState(null, "", `/chat?id=${encodeURIComponent(metaConvId)}`);
+                setActiveConversation(metaConvId);
+              }
+            },
+            onExportDelta: (chunk) => {
+              exportDraft += chunk;
+              answer += chunk;
+              scheduleLiveAnswer();
+            },
+            onExportRequest: (event) => {
+              showExportDialog({
+                conversationId: event.conversationId,
+                initialScope: event.hasDraft ? "summary" : "conversation",
+                format: event.format,
+                title: event.title,
+                draft: event.hasDraft && exportDraft.trim() ? exportDraft : undefined,
+              });
+            },
+            onDelta: (chunk) => {
+              answer += chunk;
+              scheduleLiveAnswer();
+            },
+            onToolStep: (event) => {
+              appendToolStep(event);
+            },
+            onClientToolCall: (event) => {
+              if (pendingCall) return;
+              pendingCall = event;
+              clientToolStepIndexes.set(
+                event.toolCallId,
+                appendToolStep({ name: event.name, status: "running" }),
+              );
+            },
           });
-        },
-        onDelta: (chunk) => {
-          answer += chunk;
-          setLiveAnswer(answer);
-        },
-      });
+        } finally {
+          if (liveAnswerFlushTimer !== null) {
+            window.clearTimeout(liveAnswerFlushTimer);
+            liveAnswerFlushTimer = null;
+            setLiveAnswer(answer);
+          }
+        }
+        return pendingCall;
+      }
+
+      async function resolveClientToolCall(
+        pendingCall: ClientToolCallEvent,
+      ): Promise<ToolLoopMessage> {
+        if (!bridge) throw new Error("本地工作空间工具仅在桌面客户端可用");
+        if (isReadOnlyWorkspaceTool(pendingCall.name)) {
+          const result = await executeReadOnlyWorkspaceTool(bridge, pendingCall);
+          abort.signal.throwIfAborted();
+          return buildWorkspaceToolResult(pendingCall, JSON.parse(result));
+        }
+
+        if (pendingCall.name === "sync_documents") {
+          const workspaceId = pendingCall.args.workspaceId;
+          const documentIds = pendingCall.args.documentIds;
+          if (typeof workspaceId !== "string" || !workspaceId.trim()) {
+            throw new Error("sync_documents 需要有效的 workspaceId");
+          }
+          if (
+            documentIds !== undefined &&
+            (!Array.isArray(documentIds) || documentIds.some((id) => typeof id !== "string" || !id))
+          ) {
+            throw new Error("sync_documents 的 documentIds 必须是字符串数组");
+          }
+          const workspaces = await bridge.workspaces.list();
+          abort.signal.throwIfAborted();
+          const workspace = workspaces.find((item) => item.id === workspaceId);
+          if (!workspace) return buildCancelledToolResult(pendingCall);
+
+          const token = ++toolInteractionToken.current;
+          const confirmed = await new Promise<boolean>((resolve) => {
+            const settle = (value: boolean) => {
+              if (pendingSyncConfirmation.current?.token !== token) return;
+              pendingSyncConfirmation.current = null;
+              abort.signal.removeEventListener("abort", onAbort);
+              setSyncConfirmation((current) => {
+                if (current?.token !== token) return current;
+                return value ? { ...current, syncing: true } : null;
+              });
+              resolve(value);
+            };
+            const onAbort = () => settle(false);
+            pendingSyncConfirmation.current = { token, settle };
+            abort.signal.addEventListener("abort", onAbort, { once: true });
+            setSyncConfirmation({
+              token,
+              workspaceName: workspace.name,
+              documentCount: documentIds?.length,
+              syncing: false,
+            });
+            if (abort.signal.aborted) onAbort();
+          });
+          if (!confirmed) return buildCancelledToolResult(pendingCall);
+          abort.signal.throwIfAborted();
+
+          let unsubscribe: (() => void) | undefined;
+          try {
+            unsubscribe = bridge.workspaces.onSyncProgress((event) => {
+              if (event.workspaceId !== workspaceId) return;
+              const { completed, total, currentFilename } = event.progress;
+              updateClientToolStep(pendingCall, {
+                summary: `${completed}/${total} ${currentFilename}`.trim(),
+              });
+            });
+            const result = await bridge.workspaces.sync(
+              workspaceId,
+              documentIds ? { documentIds } : undefined,
+            );
+            abort.signal.throwIfAborted();
+            return buildWorkspaceToolResult(pendingCall, result);
+          } finally {
+            unsubscribe?.();
+            setSyncConfirmation((current) => (current?.token === token ? null : current));
+          }
+        }
+
+        if (pendingCall.name === "export_workspace_document") {
+          const { format, title, scope, content } = pendingCall.args;
+          if (
+            typeof format !== "string" ||
+            !EXPORT_FORMATS.has(format as DesktopChatExportFormat) ||
+            typeof title !== "string" ||
+            !title.trim() ||
+            (scope !== "conversation" && scope !== "summary") ||
+            (content !== undefined && typeof content !== "string")
+          ) {
+            throw new Error("export_workspace_document 参数无效");
+          }
+          return await new Promise<ToolLoopMessage>((resolve) => {
+            const token = showExportDialog({
+              conversationId: resolvedConversationId,
+              initialScope: scope,
+              format: format as DesktopChatExportFormat,
+              title,
+              draft: content,
+              toolCallId: pendingCall.toolCallId,
+            });
+            const settle = (result: ToolLoopMessage) => {
+              if (pendingExportTool.current?.token !== token) return;
+              pendingExportTool.current = null;
+              abort.signal.removeEventListener("abort", onAbort);
+              resolve(result);
+            };
+            const onAbort = () => cancelExportTool(token);
+            pendingExportTool.current = { token, call: pendingCall, settle };
+            abort.signal.addEventListener("abort", onAbort, { once: true });
+            if (abort.signal.aborted) onAbort();
+          });
+        }
+
+        return buildWorkspaceToolResult(pendingCall, {
+          ok: false,
+          error: `不支持的本地工具：${pendingCall.name}`,
+        });
+      }
+
+      let requestBody: Record<string, unknown> = {
+        editMessageId,
+        conversationId: requestConversationId,
+        message,
+        client: bridge ? "desktop" : undefined,
+        // 未指定文档时省略筛选，检索全部可访问知识；空数组会让后端跳过召回。
+        documentIds: selectedKnowledgeBaseIds.length ? selectedKnowledgeBaseIds : undefined,
+      };
+      for (;;) {
+        const pendingCall = await runChatRequest(requestBody);
+        if (!pendingCall) break;
+        abort.signal.throwIfAborted();
+        let toolResult: ToolLoopMessage;
+        try {
+          toolResult = await resolveClientToolCall(pendingCall);
+        } catch (error) {
+          if (abort.signal.aborted) throw error;
+          toolResult = buildWorkspaceToolResult(pendingCall, {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        } finally {
+          updateClientToolStep(pendingCall, { status: "done" });
+        }
+        abort.signal.throwIfAborted();
+        if (!resolvedConversationId) throw new Error("工具续跑缺少会话 ID");
+        const turnMessages = [...pendingCall.turnMessages, toolResult];
+        requestBody = {
+          conversationId: resolvedConversationId,
+          editMessageId,
+          client: "desktop",
+          documentIds: selectedKnowledgeBaseIds.length ? selectedKnowledgeBaseIds : undefined,
+          resume: { turnMessages },
+        };
+      }
       if (resolvedConversationId && !exportOnly) {
         // 等历史记录已落库并重新取得后再移除占位，消息区不会在请求末尾闪空。
         await queryClient.invalidateQueries({
@@ -443,6 +753,10 @@ function ChatContent() {
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
       setPendingMessages((current) => current.filter((pending) => pending.id !== pendingId));
     } catch (error) {
+      getDesktopBridge()?.log?.(
+        "error",
+        `[chat] send failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
       if (!abort.signal.aborted)
         toast.error(
@@ -463,9 +777,15 @@ function ChatContent() {
       // Keep the optimistic anchor until its persisted replacement has loaded.
       setPendingMessages((current) => current.filter((pending) => pending.id !== pendingId));
     } finally {
+      pendingSyncConfirmation.current?.settle(false);
+      const pendingExport = pendingExportTool.current;
+      if (pendingExport) cancelExportTool(pendingExport.token);
+      setSyncConfirmation(null);
+      setExportDialog((current) => (current.toolCallId ? { ...current, open: false } : current));
       if (abortRequest.current === abort) abortRequest.current = null;
       setStreaming(false);
       setLiveAnswer("");
+      setToolSteps([]);
       setEditingTurn(null);
     }
   }
@@ -536,47 +856,75 @@ function ChatContent() {
                           ? [{ id: "live", role: "assistant" as const, content: liveAnswer }]
                           : []),
                       ] as Message[]
-                    ).map((message) => (
-                      <MessageScroller.Item
-                        key={
-                          message.id === "live"
-                            ? liveRenderId.current
-                            : (renderIds.current.get(message.id) ?? message.id)
-                        }
-                        messageId={
-                          message.id === "live"
-                            ? liveRenderId.current
-                            : (renderIds.current.get(message.id) ?? message.id)
-                        }
-                        scrollAnchor={message.role === "user"}
-                      >
-                        <MessageBubble
-                          message={message}
-                          highlightRevision={
-                            editingTurn &&
-                            (message.id === editingTurn.questionId ||
-                              message.id === editingTurn.answerId ||
-                              message.id === "live")
-                              ? 0
-                              : highlightedAnswer?.ids.includes(message.id)
-                                ? highlightedAnswer.revision
+                    ).map((message) => {
+                      const showToolActivity =
+                        streaming &&
+                        (message.id === "live" || message.id === editingTurn?.answerId);
+                      return (
+                        <MessageScroller.Item
+                          key={
+                            message.id === "live"
+                              ? liveRenderId.current
+                              : (renderIds.current.get(message.id) ?? message.id)
+                          }
+                          messageId={
+                            message.id === "live"
+                              ? liveRenderId.current
+                              : (renderIds.current.get(message.id) ?? message.id)
+                          }
+                          scrollAnchor={message.role === "user"}
+                        >
+                          {showToolActivity && (toolSteps.length > 0 || syncConfirmation) && (
+                            <div className="mb-2 flex flex-col gap-2 pl-11">
+                              <ChatToolSteps steps={toolSteps} />
+                              {syncConfirmation && (
+                                <SyncDocumentsCard
+                                  workspaceName={syncConfirmation.workspaceName}
+                                  documentCount={syncConfirmation.documentCount}
+                                  syncing={syncConfirmation.syncing}
+                                  onConfirm={() => {
+                                    const pending = pendingSyncConfirmation.current;
+                                    if (pending?.token === syncConfirmation.token) {
+                                      pending.settle(true);
+                                    }
+                                  }}
+                                  onCancel={() => {
+                                    const pending = pendingSyncConfirmation.current;
+                                    if (pending?.token === syncConfirmation.token) {
+                                      pending.settle(false);
+                                    }
+                                  }}
+                                />
+                              )}
+                            </div>
+                          )}
+                          <MessageBubble
+                            message={message}
+                            highlightRevision={
+                              editingTurn &&
+                              (message.id === editingTurn.questionId ||
+                                message.id === editingTurn.answerId ||
+                                message.id === "live")
+                                ? 0
+                                : highlightedAnswer?.ids.includes(message.id)
+                                  ? highlightedAnswer.revision
+                                  : undefined
+                            }
+                            onEdit={streaming ? undefined : (content) => send(content, message.id)}
+                            onPreviewCitations={openCitationPanel}
+                            onExportAnswer={
+                              isDesktop && !streaming
+                                ? (messageId) =>
+                                    showExportDialog({
+                                      conversationId: activeConversationId,
+                                      answerId: messageId,
+                                    })
                                 : undefined
-                          }
-                          onEdit={streaming ? undefined : (content) => send(content, message.id)}
-                          onPreviewCitations={openCitationPanel}
-                          onExportAnswer={
-                            isDesktop && !streaming
-                              ? (messageId) =>
-                                  setExportDialog({
-                                    open: true,
-                                    conversationId: activeConversationId,
-                                    answerId: messageId,
-                                  })
-                              : undefined
-                          }
-                        />
-                      </MessageScroller.Item>
-                    ))}
+                            }
+                          />
+                        </MessageScroller.Item>
+                      );
+                    })}
                 </MessageScroller.Content>
               </MessageScroller.Viewport>
               <MessageScroller.Button className="absolute bottom-4 left-1/2 inline-flex -translate-x-1/2 items-center gap-1 rounded-full bg-background px-3 py-1.5 text-xs font-medium shadow-sm inert:hidden">
@@ -651,7 +999,7 @@ function ChatContent() {
                             size="icon-sm"
                             className="size-10 shrink-0 rounded-full"
                             onClick={() =>
-                              setExportDialog({ open: true, conversationId: activeConversationId })
+                              showExportDialog({ conversationId: activeConversationId })
                             }
                             disabled={streaming}
                             aria-label={t("存入工作空间")}
@@ -793,14 +1141,27 @@ function ChatContent() {
         )}
 
         <ExportChatDialog
+          key={exportDialog.token}
           open={exportDialog.open}
-          onOpenChange={(open) => setExportDialog((prev) => ({ ...prev, open }))}
+          onOpenChange={(open) =>
+            setExportDialog((current) =>
+              current.token === exportDialog.token ? { ...current, open } : current,
+            )
+          }
           conversationId={exportDialog.conversationId}
           initialAnswerId={exportDialog.answerId}
           initialScope={exportDialog.initialScope}
           initialFormat={exportDialog.format}
           initialTitle={exportDialog.title}
           draft={exportDialog.draft}
+          onSaved={
+            exportDialog.toolCallId
+              ? (saved) => completeExportTool(exportDialog.token, saved)
+              : undefined
+          }
+          onCancel={
+            exportDialog.toolCallId ? () => cancelExportTool(exportDialog.token) : undefined
+          }
         />
         <SystemDictationDialog
           open={dictationGuide !== null}
@@ -1031,9 +1392,9 @@ function ThinkingIndicator() {
       aria-label={t("正在思考")}
     >
       <div aria-hidden="true" className="flex flex-col gap-3">
-        <Skeleton className="h-3 w-4/5 motion-reduce:animate-none" />
-        <Skeleton className="h-3 w-full motion-reduce:animate-none" />
-        <Skeleton className="h-3 w-3/5 motion-reduce:animate-none" />
+        <Skeleton className="h-3 w-4/5" />
+        <Skeleton className="h-3 w-full" />
+        <Skeleton className="h-3 w-3/5" />
       </div>
     </div>
   );

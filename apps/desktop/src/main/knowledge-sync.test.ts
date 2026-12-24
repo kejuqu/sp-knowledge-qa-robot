@@ -100,6 +100,139 @@ describe("syncKnowledgeBase", () => {
     expect(fs.existsSync(path.join(targetDir, "新增.pdf"))).toBe(true);
   });
 
+  it("局部同步保留未选中文档，默认全量同步仍清理未列出文档", async () => {
+    let docs = [
+      makeDoc({ id: "doc-1", filename: "制度A.pdf" }),
+      makeDoc({ id: "doc-2", filename: "制度B.pdf" }),
+    ];
+    let doc1Bytes = new Uint8Array([1, 2]);
+    const downloadDocument = vi.fn(async (url: string) =>
+      url.includes("doc-2") ? new Uint8Array([3, 4]) : doc1Bytes,
+    );
+    const options = {
+      workspacePath: workspace,
+      listDocuments: async () => docs,
+      downloadDocument,
+    };
+
+    await syncKnowledgeBase(options);
+    doc1Bytes = new Uint8Array([5, 6, 7, 8]);
+    docs = [makeDoc({ id: "doc-1", filename: "制度A.pdf", sizeBytes: 4 })];
+
+    await syncKnowledgeBase({ ...options, prune: false });
+
+    expect(fs.readFileSync(path.join(targetDir, "制度A.pdf"))).toEqual(Buffer.from([5, 6, 7, 8]));
+    expect(fs.existsSync(path.join(targetDir, "制度B.pdf"))).toBe(true);
+    let manifest = JSON.parse(fs.readFileSync(path.join(targetDir, ".kqa-manifest.json"), "utf8"));
+    expect(manifest.documents).toEqual({
+      "doc-1": { filename: "制度A.pdf", sizeBytes: 4 },
+      "doc-2": { filename: "制度B.pdf", sizeBytes: 2 },
+    });
+
+    await syncKnowledgeBase(options);
+
+    expect(fs.existsSync(path.join(targetDir, "制度B.pdf"))).toBe(false);
+    manifest = JSON.parse(fs.readFileSync(path.join(targetDir, ".kqa-manifest.json"), "utf8"));
+    expect(manifest.documents).toEqual({
+      "doc-1": { filename: "制度A.pdf", sizeBytes: 4 },
+    });
+  });
+
+  it("局部同步同名文档时保留去重文件名，不覆盖未选中文档", async () => {
+    let docs = [
+      makeDoc({ id: "doc-1", filename: "制度.pdf" }),
+      makeDoc({ id: "doc-2", filename: "制度.pdf" }),
+    ];
+    let doc2Bytes = new Uint8Array([3, 4]);
+    const downloadDocument = vi.fn(async (url: string) =>
+      url.includes("doc-2") ? doc2Bytes : new Uint8Array([1, 2]),
+    );
+    const options = {
+      workspacePath: workspace,
+      listDocuments: async () => docs,
+      downloadDocument,
+    };
+
+    await syncKnowledgeBase(options);
+    doc2Bytes = new Uint8Array([5, 6, 7, 8]);
+    docs = [makeDoc({ id: "doc-2", filename: "制度.pdf", sizeBytes: 4 })];
+
+    await syncKnowledgeBase({ ...options, prune: false });
+
+    expect(fs.readFileSync(path.join(targetDir, "制度.pdf"))).toEqual(Buffer.from([1, 2]));
+    expect(fs.readFileSync(path.join(targetDir, "制度-2.pdf"))).toEqual(Buffer.from([5, 6, 7, 8]));
+    const manifest = JSON.parse(fs.readFileSync(path.join(targetDir, ".kqa-manifest.json"), "utf8"));
+    expect(manifest.documents).toEqual({
+      "doc-1": { filename: "制度.pdf", sizeBytes: 2 },
+      "doc-2": { filename: "制度-2.pdf", sizeBytes: 4 },
+    });
+  });
+
+  it("局部同步重命名文档下载失败时保留旧文件与清单", async () => {
+    let docs = [makeDoc({ id: "doc-1", filename: "旧制度.pdf" })];
+    let failDownload = false;
+    const downloadDocument = vi.fn(async () => {
+      if (failDownload) throw new Error("网络超时");
+      return new Uint8Array([1, 2]);
+    });
+    const options = {
+      workspacePath: workspace,
+      listDocuments: async () => docs,
+      downloadDocument,
+    };
+
+    await syncKnowledgeBase(options);
+    docs = [makeDoc({ id: "doc-1", filename: "新制度.pdf", sizeBytes: 4 })];
+    failDownload = true;
+
+    const summary = await syncKnowledgeBase({ ...options, prune: false });
+
+    expect(summary.failed).toBe(1);
+    expect(fs.readFileSync(path.join(targetDir, "旧制度.pdf"))).toEqual(Buffer.from([1, 2]));
+    expect(fs.existsSync(path.join(targetDir, "新制度.pdf"))).toBe(false);
+    const manifest = JSON.parse(fs.readFileSync(path.join(targetDir, ".kqa-manifest.json"), "utf8"));
+    expect(manifest.documents).toEqual({
+      "doc-1": { filename: "旧制度.pdf", sizeBytes: 2 },
+    });
+  });
+
+  it("同步交换文件名时保留两篇文档的新内容", async () => {
+    let docs = [
+      makeDoc({ id: "doc-a", filename: "a.pdf" }),
+      makeDoc({ id: "doc-b", filename: "b.pdf" }),
+    ];
+    let swapped = false;
+    const downloadDocument = vi.fn(async (url: string) => {
+      if (url.includes("doc-a")) {
+        return swapped ? new Uint8Array([5, 6, 7, 8]) : new Uint8Array([1, 2]);
+      }
+      return swapped ? new Uint8Array([9, 10, 11, 12]) : new Uint8Array([3, 4]);
+    });
+    const options = {
+      workspacePath: workspace,
+      listDocuments: async () => docs,
+      downloadDocument,
+    };
+
+    await syncKnowledgeBase(options);
+    swapped = true;
+    docs = [
+      makeDoc({ id: "doc-a", filename: "b.pdf", sizeBytes: 4 }),
+      makeDoc({ id: "doc-b", filename: "a.pdf", sizeBytes: 4 }),
+    ];
+
+    const summary = await syncKnowledgeBase(options);
+
+    expect(summary).toMatchObject({ updated: 2, failed: 0 });
+    expect(fs.readFileSync(path.join(targetDir, "a.pdf"))).toEqual(Buffer.from([9, 10, 11, 12]));
+    expect(fs.readFileSync(path.join(targetDir, "b.pdf"))).toEqual(Buffer.from([5, 6, 7, 8]));
+    const manifest = JSON.parse(fs.readFileSync(path.join(targetDir, ".kqa-manifest.json"), "utf8"));
+    expect(manifest.documents).toEqual({
+      "doc-a": { filename: "b.pdf", sizeBytes: 4 },
+      "doc-b": { filename: "a.pdf", sizeBytes: 4 },
+    });
+  });
+
   it("单篇下载失败时记录错误并继续同步其余文档，失败项下次会重试", async () => {
     const docs = [makeDoc({ id: "bad", filename: "坏文件.pdf" }), makeDoc({ id: "good", filename: "好文件.pdf" })];
     let failBad = true;

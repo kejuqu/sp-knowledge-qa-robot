@@ -88,3 +88,11 @@ pnpm --filter @kqa/desktop dist
 ### 自动发布安装包
 
 在 GitHub 仓库页面点击 **Releases → Draft a new release**，新建版本标签（如 `v0.1.0`）并点击 **Publish release**，`.github/workflows/release-desktop.yml` 会自动从标签提取版本号，并行构建 macOS / Windows / Linux 安装包并上传到该 Release 附件中。也可以在 **Actions → Release desktop app → Run workflow** 中填写已有标签手动补传产物。
+
+# 日志在哪看
+
+/Users/$username/Library/Logs/@kqa/desktop
+
+桌面端 macOS：~/Library/Logs/@kqa/desktop/main-2026-12-23.log（开发模式下启动终端会打印 logFile= 完整路径）
+服务端 项目根 apps/web/logs/server-当天日期.log（即运行 pnpm dev 的目录下）
+实时跟踪：tail -f <日志文件>。

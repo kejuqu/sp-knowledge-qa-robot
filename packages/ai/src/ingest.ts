@@ -1,17 +1,34 @@
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import type { ModelConfig } from "./models";
 import { createEmbeddings } from "./models";
+import { getExtension } from "./parsers";
 import { embeddingIdentity } from "./vector-store";
 import { validateVectors } from "./validate-vectors";
+
+const DEFAULT_CHUNK_SIZE = 800;
+const DEFAULT_CHUNK_OVERLAP = 120;
+
+export interface DocumentSplitOptions {
+  chunkSize?: number;
+  chunkOverlap?: number;
+}
+
+/** Excel 按行键值对入库时使用更小的切分粒度，防止小批量记录组被重新合并成大块稀释语义。 */
+export function getDocumentSplitOptions(filename: string): DocumentSplitOptions {
+  if (getExtension(filename) === "xlsx") return { chunkSize: 400, chunkOverlap: 40 };
+  return {};
+}
 
 /**
  * Markdown 结构感知切分：按 "\n## "/"\n### "/代码块/分割线/空格的优先级递归切，
  * 标题、代码块、表格尽量不被撕开；纯文本只是匹配不到高级分隔符，自然退化为段落切分。
  */
-const splitter = RecursiveCharacterTextSplitter.fromLanguage("markdown", {
-  chunkSize: 800,
-  chunkOverlap: 120,
-});
+function createSplitter(options: DocumentSplitOptions = {}) {
+  return RecursiveCharacterTextSplitter.fromLanguage("markdown", {
+    chunkSize: options.chunkSize ?? DEFAULT_CHUNK_SIZE,
+    chunkOverlap: options.chunkOverlap ?? DEFAULT_CHUNK_OVERLAP,
+  });
+}
 
 interface MarkdownHeading {
   index: number;
@@ -80,8 +97,11 @@ function injectHeadingContext(text: string, chunks: string[]): string[] {
  * Markdown 结构感知切分 + 章节上下文注入。
  * 纯文本（无标题）原样返回切分结果。
  */
-export async function splitDocumentText(text: string): Promise<string[]> {
-  const rawChunks = await splitter.splitText(text);
+export async function splitDocumentText(
+  text: string,
+  options: DocumentSplitOptions = {},
+): Promise<string[]> {
+  const rawChunks = await createSplitter(options).splitText(text);
   if (rawChunks.length === 0) return [];
   return injectHeadingContext(text, rawChunks);
 }
@@ -106,7 +126,7 @@ export async function ingestDocument(
   input: IngestInput,
   config: ModelConfig,
 ): Promise<EmbeddedChunk[]> {
-  const chunks = await splitDocumentText(input.text);
+  const chunks = await splitDocumentText(input.text, getDocumentSplitOptions(input.filename));
   if (!chunks.length) return [];
   const vectors = await createEmbeddings(config).embedDocuments(chunks);
   validateVectors(vectors, chunks.length);
