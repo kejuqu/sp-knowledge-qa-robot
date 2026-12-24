@@ -795,8 +795,9 @@ function ChatContent() {
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
           <MessageScroller.Provider
+            key={activeConversationId ?? "new"}
             autoScroll={false}
-            defaultScrollPosition="last-anchor"
+            defaultScrollPosition="end"
             scrollPreviousItemPeek={0}
           >
             <ScrollToSentMessage
@@ -826,12 +827,9 @@ function ChatContent() {
                       {t("无法加载对话，可能已被删除或暂时不可用。")}
                     </p>
                   )}
-                  {/* 骨架屏只在没有其他内容可展示时出现，避免新会话首条消息回复期间闪烁 */}
-                  {isHistoryLoading && !hasVisibleMessages && !streaming && (
-                    <MessageScroller.Item messageId="history-loading">
-                      <ChatHistorySkeleton />
-                    </MessageScroller.Item>
-                  )}
+                  {/* 骨架屏只在没有其他内容可展示时出现，避免新会话首条消息回复期间闪烁。
+                      渲染在滚动区之外的遮罩层，而不是滚动条目：否则骨架会耗尽滚动器
+                      一次性的默认定位，导致对话消息到达时无法滚动到最后一条。 */}
                   {!historyError && !isHistoryLoading && !hasVisibleMessages && !streaming && (
                     <MessageScroller.Item messageId="empty-state">
                       <div className="flex min-h-[50vh] flex-col items-center justify-center pb-20 text-center">
@@ -927,6 +925,17 @@ function ChatContent() {
                     })}
                 </MessageScroller.Content>
               </MessageScroller.Viewport>
+              {isHistoryLoading && !hasVisibleMessages && !streaming && (
+                <div
+                  className="pointer-events-none absolute inset-0 flex flex-col overflow-hidden px-4 py-8 sm:px-10"
+                  role="status"
+                  aria-label={t("加载对话中")}
+                >
+                  <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col">
+                    <ChatHistorySkeleton />
+                  </div>
+                </div>
+              )}
               <MessageScroller.Button className="absolute bottom-4 left-1/2 inline-flex -translate-x-1/2 items-center gap-1 rounded-full bg-background px-3 py-1.5 text-xs font-medium shadow-sm inert:hidden">
                 <ArrowDown className="size-3" />
                 {t("回到最新消息")}

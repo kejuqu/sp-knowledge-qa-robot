@@ -69,6 +69,19 @@ it("does not report email sent when Supabase rejects the signup", async () => {
   expect(response.status).toBe(429);
   expect((await response.json()).requiresEmailConfirmation).toBeUndefined();
 });
+it("reports already-registered instead of pointing to an inbox that never gets mail", async () => {
+  // Supabase obfuscates repeated signups: success response, stub user with no identities,
+  // and no confirmation email is sent — so promising a test-inbox email strands the user.
+  mocks.signUp.mockResolvedValue({
+    data: { user: { id: "existing-user", identities: [] }, session: null },
+    error: null,
+  });
+  const response = await POST(request());
+  const body = await response.json();
+  expect(response.status).toBe(400);
+  expect(body.requiresEmailConfirmation).toBeUndefined();
+  expect(body.error).toContain("已注册");
+});
 it("preserves production's immediate sign-in flow", async () => {
   vi.stubEnv("APP_ENV", "production");
   mocks.createUser.mockResolvedValue({ error: null });

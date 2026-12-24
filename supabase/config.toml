@@ -417,6 +417,10 @@ enabled = true
 subject = "验证你的知识库账号"
 content_path = "./supabase/templates/confirmation.html"
 
+[auth.email.template.recovery]
+subject = "重置你的知识库密码"
+content_path = "./supabase/templates/recovery.html"
+
 [auth.email.template.invite]
 subject = "团队知识库邀请"
 content_path = "./supabase/templates/invite.html"

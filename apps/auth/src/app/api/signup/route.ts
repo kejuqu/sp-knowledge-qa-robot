@@ -41,6 +41,12 @@ export async function POST(request: Request) {
             { error: "验证邮件发送失败，请稍后重试" },
             { status: error.status === 429 ? 429 : 502 },
           );
+        // Supabase obfuscates repeated signups as success with a stub user that has no
+        // identities, and sends no confirmation email — surface it instead of dead-ending
+        // the user at an empty inbox.
+        if (data.user && data.user.identities?.length === 0) {
+          return NextResponse.json({ error: "该邮箱已注册" }, { status: 400 });
+        }
         if (data.session) {
           await client.auth.signOut();
           return NextResponse.json({ error: "请先开启本地 Supabase 邮箱确认" }, { status: 503 });

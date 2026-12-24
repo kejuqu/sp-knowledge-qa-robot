@@ -1,0 +1,8 @@
+<h2>重置密码</h2>
+<p>验证码：<strong>{{ .Token }}</strong></p>
+<p>
+  <a href="{{ .SiteURL }}/api/auth/confirm?token_hash={{ .TokenHash }}&amp;type=recovery"
+    >点击重置密码</a
+  >
+</p>
+<p>链接 1 小时内有效。如果不是你发起的操作，请忽略此邮件。</p>
