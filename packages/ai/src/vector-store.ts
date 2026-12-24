@@ -1,6 +1,7 @@
 import { Document } from "@langchain/core/documents";
 import { result, type SupabaseClient } from "@kqa/db";
 import { createEmbeddings, type ModelConfig } from "./models";
+import { toLlmApiError } from "./errors";
 import { validateVectors } from "./validate-vectors";
 
 export async function searchDocumentVectors(
@@ -11,7 +12,14 @@ export async function searchDocumentVectors(
   documentIds: string[] | null,
 ): Promise<Array<[Document, number]>> {
   if (documentIds?.length === 0) return [];
-  const vector = await createEmbeddings(config).embedQuery(question);
+  let vector: number[];
+  try {
+    vector = await createEmbeddings(config).embedQuery(question);
+  } catch (error) {
+    // embedding 也是模型服务调用（如本地 Ollama 未启动），归类为 LLM 错误；
+    // 下方数据库检索的错误仍归为内部错误。
+    throw toLlmApiError(error);
+  }
   validateVectors([vector], 1);
   const matches = await result(
     client.rpc("match_document_chunks", {

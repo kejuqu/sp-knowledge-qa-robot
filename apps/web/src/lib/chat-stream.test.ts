@@ -121,6 +121,35 @@ test("readChatNdjsonStream rejects malformed client_tool_call turnMessages", asy
   }
 });
 
+test("readChatNdjsonStream 透传结构化错误事件的 code 与 title", async () => {
+  const body = ndjsonStream([
+    `${JSON.stringify({ conversationId: "c1", userMessageId: "m1" })}\n` +
+      `${JSON.stringify({
+        type: "error",
+        code: "LLM_API_ERROR",
+        title: "LLM API Error",
+        message: "500 Failed to parse tools",
+      })}\n`,
+  ]);
+
+  await assert.rejects(
+    readChatNdjsonStream(body, noOpHandlers),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message === "LLM API Error: 500 Failed to parse tools" &&
+      (error as Error & { code?: string }).code === "LLM_API_ERROR",
+  );
+});
+
+test("readChatNdjsonStream 无 code 的错误事件保持原样", async () => {
+  const body = ndjsonStream([
+    `${JSON.stringify({ conversationId: "c1", userMessageId: "m1" })}\n` +
+      `${JSON.stringify({ type: "error", message: "生成失败" })}\n`,
+  ]);
+
+  await assert.rejects(readChatNdjsonStream(body, noOpHandlers), /生成失败/);
+});
+
 test("readChatNdjsonStream keeps tool events optional for existing consumers", async () => {
   const body = ndjsonStream([
     `${JSON.stringify({ conversationId: null, userMessageId: null })}\n` +

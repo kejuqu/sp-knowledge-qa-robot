@@ -14,12 +14,15 @@ mac:
     - dmg
     - zip
   category: public.app-category.productivity
+  icon: build/icon.png
 win:
   target:
     - nsis
+  icon: build/icon.png
 linux:
   executableName: knowledge-qa
   syncDesktopName: true
   category: Office
   target:
     - AppImage
+  icon: build/icon.png

@@ -6,6 +6,7 @@ import {
   type AIMessageChunk,
   type BaseMessage,
 } from "@langchain/core/messages";
+import { asLlmStream, toLlmApiError } from "./errors";
 import type { RagCitation } from "./rag";
 import {
   CLIENT_TOOL_NAMES,
@@ -204,8 +205,13 @@ export async function* streamWorkspaceAgent(options: {
     options.signal?.throwIfAborted();
     const boundModel = options.model.bindTools(toOpenAIToolDefinitions());
     let accumulated: AIMessageChunk | undefined;
-    const stream = await boundModel.stream(messages, { signal: options.signal });
-    for await (const chunk of stream) {
+    let stream: AsyncIterable<AIMessageChunk>;
+    try {
+      stream = await boundModel.stream(messages, { signal: options.signal });
+    } catch (error) {
+      throw toLlmApiError(error);
+    }
+    for await (const chunk of asLlmStream(stream)) {
       accumulated = accumulated ? accumulated.concat(chunk) : chunk;
       if (typeof chunk.content === "string" && chunk.content) {
         fullText += chunk.content;

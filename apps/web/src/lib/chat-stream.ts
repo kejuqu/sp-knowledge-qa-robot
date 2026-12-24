@@ -125,8 +125,9 @@ export async function readChatNdjsonStream(
           type: string;
           content?: string;
           message?: string;
-          format?: DesktopChatExportFormat;
+          code?: string;
           title?: string;
+          format?: DesktopChatExportFormat;
           hasDraft?: boolean;
           name?: string;
           status?: "running" | "done";
@@ -136,7 +137,13 @@ export async function readChatNdjsonStream(
           turnMessages?: unknown;
         };
         if (event.type === "error") {
-          throw new Error(event.message || handlers.errorFallbackMessage || "发送失败，请稍后重试");
+          const message =
+            event.message || handlers.errorFallbackMessage || "发送失败，请稍后重试";
+          const error = new Error(event.title ? `${event.title}: ${message}` : message) as Error & {
+            code?: string;
+          };
+          if (event.code) error.code = event.code;
+          throw error;
         }
         if (event.type === "tool_step") {
           handlers.onToolStep?.({

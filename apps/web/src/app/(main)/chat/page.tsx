@@ -435,6 +435,18 @@ function ChatContent() {
       let exportOnly = false;
       let answer = "";
       let exportDraft = "";
+      // 流式 delta 每个 chunk 都触发全量 markdown 重渲染，节流到每 50ms 合并一次；
+      // 流结束（含出错/中断）时在 finally 里强制 flush 尾巴，避免最后一段延迟显示。
+      const LIVE_ANSWER_THROTTLE_MS = 50;
+      let liveAnswerFlushTimer: number | null = null;
+      const flushLiveAnswer = () => {
+        liveAnswerFlushTimer = null;
+        setLiveAnswer(answer);
+      };
+      const scheduleLiveAnswer = () => {
+        if (liveAnswerFlushTimer !== null) return;
+        liveAnswerFlushTimer = window.setTimeout(flushLiveAnswer, LIVE_ANSWER_THROTTLE_MS);
+      };
       let nextToolStepIndex = 0;
       const clientToolStepIndexes = new Map<string, number>();
       const appendToolStep = (event: ToolStepEvent) => {
@@ -477,76 +489,88 @@ function ChatContent() {
         if (!res.ok || !res.body) {
           const data = await res.json().catch(() => null);
           desktopLog("error", `[chat] HTTP ${res.status}: ${JSON.stringify(data) ?? "empty body"}`);
-          throw new Error(data?.error ?? t("发送失败，请稍后重试"));
+          const description =
+            data?.error?.description ??
+            (typeof data?.error === "string" ? data.error : null) ??
+            t("发送失败，请稍后重试");
+          throw new Error(description);
         }
         let pendingCall: ClientToolCallEvent | null = null;
-        await readChatNdjsonStream(res.body, {
-          errorFallbackMessage: t("发送失败，请稍后重试"),
-          onMeta: (meta) => {
-            exportOnly = meta.exportOnly === true;
-            if (exportOnly) {
-              // 导出指令未落库：仅移除乐观用户气泡并渲染导出确认卡片。
+        try {
+          await readChatNdjsonStream(res.body, {
+            errorFallbackMessage: t("发送失败，请稍后重试"),
+            onMeta: (meta) => {
+              exportOnly = meta.exportOnly === true;
+              if (exportOnly) {
+                // 导出指令未落库：仅移除乐观用户气泡并渲染导出确认卡片。
+                setPendingMessages((current) =>
+                  current.filter((pending) => pending.id !== pendingId),
+                );
+                return;
+              }
+              if (!meta.conversationId || !meta.userMessageId) return;
+              desktopLog("info", `[chat] stream meta conversationId=${meta.conversationId}`);
+              const metaConvId = meta.conversationId;
+              const metaUserMessageId = meta.userMessageId;
+              resolvedConversationId = metaConvId;
+              streamConversationId.current = metaConvId;
+              resolvedUserMessageId = metaUserMessageId;
+              if (!editMessageId) renderIds.current.set(metaUserMessageId, pendingId);
+              if (editMessageId)
+                void queryClient.invalidateQueries({ queryKey: ["messages", metaConvId] });
               setPendingMessages((current) =>
-                current.filter((pending) => pending.id !== pendingId),
+                current.map((pending) =>
+                  pending.id === pendingId
+                    ? {
+                        ...pending,
+                        conversationId: metaConvId,
+                        serverMessageId: metaUserMessageId,
+                      }
+                    : pending,
+                ),
               );
-              return;
-            }
-            if (!meta.conversationId || !meta.userMessageId) return;
-            desktopLog("info", `[chat] stream meta conversationId=${meta.conversationId}`);
-            const metaConvId = meta.conversationId;
-            const metaUserMessageId = meta.userMessageId;
-            resolvedConversationId = metaConvId;
-            streamConversationId.current = metaConvId;
-            resolvedUserMessageId = metaUserMessageId;
-            if (!editMessageId) renderIds.current.set(metaUserMessageId, pendingId);
-            if (editMessageId)
-              void queryClient.invalidateQueries({ queryKey: ["messages", metaConvId] });
-            setPendingMessages((current) =>
-              current.map((pending) =>
-                pending.id === pendingId
-                  ? {
-                      ...pending,
-                      conversationId: metaConvId,
-                      serverMessageId: metaUserMessageId,
-                    }
-                  : pending,
-              ),
-            );
-            if (!requestConversationId) {
-              window.history.replaceState(null, "", `/chat?id=${encodeURIComponent(metaConvId)}`);
-              setActiveConversation(metaConvId);
-            }
-          },
-          onExportDelta: (chunk) => {
-            exportDraft += chunk;
-            answer += chunk;
+              if (!requestConversationId) {
+                window.history.replaceState(null, "", `/chat?id=${encodeURIComponent(metaConvId)}`);
+                setActiveConversation(metaConvId);
+              }
+            },
+            onExportDelta: (chunk) => {
+              exportDraft += chunk;
+              answer += chunk;
+              scheduleLiveAnswer();
+            },
+            onExportRequest: (event) => {
+              showExportDialog({
+                conversationId: event.conversationId,
+                initialScope: event.hasDraft ? "summary" : "conversation",
+                format: event.format,
+                title: event.title,
+                draft: event.hasDraft && exportDraft.trim() ? exportDraft : undefined,
+              });
+            },
+            onDelta: (chunk) => {
+              answer += chunk;
+              scheduleLiveAnswer();
+            },
+            onToolStep: (event) => {
+              appendToolStep(event);
+            },
+            onClientToolCall: (event) => {
+              if (pendingCall) return;
+              pendingCall = event;
+              clientToolStepIndexes.set(
+                event.toolCallId,
+                appendToolStep({ name: event.name, status: "running" }),
+              );
+            },
+          });
+        } finally {
+          if (liveAnswerFlushTimer !== null) {
+            window.clearTimeout(liveAnswerFlushTimer);
+            liveAnswerFlushTimer = null;
             setLiveAnswer(answer);
-          },
-          onExportRequest: (event) => {
-            showExportDialog({
-              conversationId: event.conversationId,
-              initialScope: event.hasDraft ? "summary" : "conversation",
-              format: event.format,
-              title: event.title,
-              draft: event.hasDraft && exportDraft.trim() ? exportDraft : undefined,
-            });
-          },
-          onDelta: (chunk) => {
-            answer += chunk;
-            setLiveAnswer(answer);
-          },
-          onToolStep: (event) => {
-            appendToolStep(event);
-          },
-          onClientToolCall: (event) => {
-            if (pendingCall) return;
-            pendingCall = event;
-            clientToolStepIndexes.set(
-              event.toolCallId,
-              appendToolStep({ name: event.name, status: "running" }),
-            );
-          },
-        });
+          }
+        }
         return pendingCall;
       }
 

@@ -13,6 +13,7 @@ import {
   type ToolCallingModel,
   type WorkspaceAgentEvent,
 } from "./workspace-agent.ts";
+import { isLlmApiError } from "./errors.ts";
 import type { RagCitation } from "./rag.ts";
 
 class FakeToolModel implements ToolCallingModel {
@@ -386,6 +387,55 @@ test("云端检索后暂停本地工具，并无状态续跑、保留去重引�
   if (doneEvent?.type !== "done") assert.fail("续跑应以 done 事件结束");
   assert.equal(doneEvent.content, "已整理完成");
   assert.deepEqual(doneEvent.citations, [citation]);
+});
+
+test("模型流调用失败向上抛出 LlmApiError，中止错误不包装", async () => {
+  class FailingModel implements ToolCallingModel {
+    bindTools(_tools: unknown) {
+      return {
+        stream: async (): Promise<AsyncIterable<AIMessageChunk>> => {
+          throw new Error("500 provider exploded");
+        },
+      };
+    }
+  }
+  await assert.rejects(
+    collectEvents(
+      streamWorkspaceAgent({
+        model: new FailingModel(),
+        history: [],
+        userMessage: "你好",
+        searchKnowledge: async () => ({ context: "", citations: [] }),
+      }),
+    ),
+    (error: unknown) =>
+      isLlmApiError(error) &&
+      error.cause instanceof Error &&
+      error.cause.message === "500 provider exploded",
+  );
+
+  class AbortingModel implements ToolCallingModel {
+    bindTools(_tools: unknown) {
+      return {
+        stream: async (): Promise<AsyncIterable<AIMessageChunk>> => {
+          const error = new Error("aborted");
+          error.name = "AbortError";
+          throw error;
+        },
+      };
+    }
+  }
+  await assert.rejects(
+    collectEvents(
+      streamWorkspaceAgent({
+        model: new AbortingModel(),
+        history: [],
+        userMessage: "你好",
+        searchKnowledge: async () => ({ context: "", citations: [] }),
+      }),
+    ),
+    (error: unknown) => !isLlmApiError(error) && error instanceof Error && error.name === "AbortError",
+  );
 });
 
 test("缺失 query 或幻觉工具会回传错误 ToolMessage，且最多推理六轮", async (t) => {
