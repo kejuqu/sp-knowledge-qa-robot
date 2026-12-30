@@ -85,6 +85,58 @@ test("readChatNdjsonStream parses coalesced tool_step and client_tool_call event
   ]);
 });
 
+test("readChatNdjsonStream accepts email tool names inside client_tool_call turnMessages", async () => {
+  const clientToolCall = {
+    type: "client_tool_call",
+    toolCallId: "call-2",
+    name: "send_conversation_summary",
+    args: { toEmail: "jakequc1@example.com", subject: "s", content: "c", direct: true },
+    turnMessages: [
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [{ id: "find-1", name: "find_team_user", args: { query: "jakequc1" } }],
+      },
+      {
+        role: "tool",
+        toolCallId: "find-1",
+        name: "find_team_user",
+        content: '[{"name":"jakequc1","email":"jakequc1@example.com"}]',
+      },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          {
+            id: "call-2",
+            name: "send_conversation_summary",
+            args: { toEmail: "jakequc1@example.com", subject: "s", content: "c", direct: true },
+          },
+        ],
+      },
+    ],
+  };
+  const body = ndjsonStream([
+    `${JSON.stringify({ conversationId: "c1", userMessageId: "m1" })}\n` +
+      `${JSON.stringify(clientToolCall)}\n`,
+  ]);
+  const clientToolCalls: ClientToolCallEvent[] = [];
+
+  await readChatNdjsonStream(body, {
+    ...noOpHandlers,
+    onClientToolCall: (event) => clientToolCalls.push(event),
+  });
+
+  assert.deepEqual(clientToolCalls, [
+    {
+      toolCallId: "call-2",
+      name: "send_conversation_summary",
+      args: { toEmail: "jakequc1@example.com", subject: "s", content: "c", direct: true },
+      turnMessages: clientToolCall.turnMessages,
+    },
+  ]);
+});
+
 test("readChatNdjsonStream rejects malformed client_tool_call turnMessages", async () => {
   const malformedValues = [
     { messages: [] },

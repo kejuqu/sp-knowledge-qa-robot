@@ -8,7 +8,9 @@ import {
   buildWorkspaceToolResult,
   executeReadOnlyWorkspaceTool,
   getToolStepLabelKey,
+  isExplicitDirectSendTrigger,
   isReadOnlyWorkspaceTool,
+  resolveSendSummaryEmailCall,
 } from "./chat-workspace-tools";
 
 const workspace: DesktopWorkspace = {
@@ -365,4 +367,115 @@ test("isReadOnlyWorkspaceTool only accepts list and open location tools", () => 
   assert.equal(isReadOnlyWorkspaceTool("sync_documents"), false);
   assert.equal(isReadOnlyWorkspaceTool("export_workspace_document"), false);
   assert.equal(isReadOnlyWorkspaceTool("search_knowledge_base"), false);
+});
+
+test("getToolStepLabelKey 映射邮件工具名", () => {
+  assert.equal(getToolStepLabelKey("find_team_user"), "查找团队成员");
+  assert.equal(getToolStepLabelKey("send_conversation_summary"), "发送总结邮件");
+});
+
+test("isExplicitDirectSendTrigger 识别明确的直发表述", () => {
+  assert.equal(isExplicitDirectSendTrigger("总结当前内容直接发送给张三"), true);
+  assert.equal(isExplicitDirectSendTrigger("总结当前内容发给张三，不用确认"), true);
+  assert.equal(isExplicitDirectSendTrigger("总结当前内容发送给张三"), false);
+  assert.equal(isExplicitDirectSendTrigger("发给他吧"), false);
+  // "直接"与"发送"之间隔了其他词（如"通过邮箱"）同样是直发指令
+  assert.equal(isExplicitDirectSendTrigger("总结以上的信息然后直接通过邮箱发送给 jakequc1"), true);
+  assert.equal(isExplicitDirectSendTrigger("直接发邮件给 jakequc1"), true);
+  // 否定表述不算直发
+  assert.equal(isExplicitDirectSendTrigger("不要直接发送给张三，先给我看看"), false);
+  assert.equal(isExplicitDirectSendTrigger("别直接发，先确认一下内容"), false);
+});
+
+function createSummaryCall(args: Record<string, unknown>): ClientToolCallEvent {
+  return { toolCallId: "call-9", name: "send_conversation_summary", args, turnMessages: [] };
+}
+
+const summaryArgs = {
+  toName: "张三",
+  toEmail: "zhangsan@example.com",
+  subject: "对话总结",
+  content: "总结正文",
+};
+
+test("direct + 直发关键词 + 合法收件人：跳过弹窗直接发送", async () => {
+  const sentInputs: unknown[] = [];
+  let confirmCalled = false;
+  const result = await resolveSendSummaryEmailCall(createSummaryCall({ ...summaryArgs, direct: true }), {
+    conversationId: "conv-1",
+    triggerMessage: "总结当前内容直接发送给张三",
+    confirm: async () => {
+      confirmCalled = true;
+      return null;
+    },
+    send: async (input) => {
+      sentInputs.push(input);
+      return { ok: true, status: "queued" };
+    },
+  });
+
+  assert.equal(confirmCalled, false, "直发路径不应弹窗");
+  assert.deepEqual(sentInputs, [
+    {
+      idempotencyKey: "conv-1:call-9",
+      to: "zhangsan@example.com",
+      subject: "对话总结",
+      text: "总结正文",
+    },
+  ]);
+  assert.deepEqual(JSON.parse(result), { ok: true, status: "queued" });
+});
+
+test("direct 但用户原话无直发关键词：降级为确认弹窗", async () => {
+  const sentInputs: unknown[] = [];
+  const confirmed = { to: "edited@example.com", subject: "改后的主题", content: "改后的正文" };
+  const result = await resolveSendSummaryEmailCall(createSummaryCall({ ...summaryArgs, direct: true }), {
+    conversationId: "conv-1",
+    triggerMessage: "总结当前内容发送给张三",
+    confirm: async (draft) => {
+      assert.equal(draft.toEmail, "zhangsan@example.com");
+      assert.equal(draft.subject, "对话总结");
+      return confirmed;
+    },
+    send: async (input) => {
+      sentInputs.push(input);
+      return { ok: true, status: "queued" };
+    },
+  });
+
+  assert.deepEqual(sentInputs, [
+    {
+      idempotencyKey: "conv-1:call-9",
+      to: "edited@example.com",
+      subject: "改后的主题",
+      text: "改后的正文",
+    },
+  ]);
+  assert.deepEqual(JSON.parse(result), { ok: true, status: "queued" });
+});
+
+test("用户在弹窗中取消：不发送，结果 cancelled", async () => {
+  let sendCalled = false;
+  const result = await resolveSendSummaryEmailCall(createSummaryCall(summaryArgs), {
+    conversationId: "conv-1",
+    triggerMessage: "总结当前内容发送给张三",
+    confirm: async () => null,
+    send: async () => {
+      sendCalled = true;
+      return { ok: true, status: "queued" };
+    },
+  });
+
+  assert.equal(sendCalled, false, "取消后不能发送");
+  assert.deepEqual(JSON.parse(result), { ok: false, cancelled: true });
+});
+
+test("发送失败时把错误带回工具结果", async () => {
+  const result = await resolveSendSummaryEmailCall(createSummaryCall({ ...summaryArgs, direct: true }), {
+    conversationId: "conv-1",
+    triggerMessage: "总结当前内容直接发送给张三",
+    confirm: async () => null,
+    send: async () => ({ ok: false, status: "failed", error: "SMTP down" }),
+  });
+  assert.deepEqual(JSON.parse(result), { ok: false, status: "failed", error: "SMTP down" });
 });

@@ -274,6 +274,8 @@ SMTP_FROM=已验证的发件地址
 
 填写 `SMTP_HOST` 后，由 Next.js 通过此 SMTP 发送注册验证链接，不修改云端 Supabase 的 SMTP 设置。465 端口通常配 `SMTP_SECURE=true`；587 使用 STARTTLS。未配置 `SMTP_HOST` 时走本地 Supabase 的邮件捕获服务；在本地收件箱查看邮件。不会在日志或响应中返回验证码来代替邮件。
 
+同一套 SMTP 变量同时支撑「聊天总结发送邮件」：桌面客户端本地模式（`pnpm dev_desktop`）中，对聊天说「总结当前内容发送给某某」即可由助手查收团队内成员邮箱、生成总结并弹确认框发送（也可要求直接发送）；发送经 `email_outbox` 表幂等入队、串行投递。**该功能仅在配置了 SMTP 的本地环境可用**，线上环境（无 `SMTP_HOST`）不下发邮件工具、API 返回 404。
+
 本地 `supabase/config.toml` 已配置允许的回调地址及验证码邮件模板：
 
 - `http://auth.lvh.me:3001/api/auth/callback`

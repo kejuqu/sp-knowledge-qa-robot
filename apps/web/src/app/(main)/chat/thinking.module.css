@@ -1,0 +1,51 @@
+.orbit {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 28px;
+  height: 24px;
+}
+
+.orbit span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+
+.orbit span:nth-child(2) {
+  background: #4285f4;
+  animation-delay: -0.5s;
+}
+
+.orbit span:nth-child(3) {
+  background: #a178ed;
+  animation-delay: -1s;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .orbit span {
+    position: absolute;
+    animation: thinking 1.5s linear infinite;
+  }
+}
+
+@keyframes thinking {
+  0% {
+    transform: rotate(0deg) translateX(8px) scale(1);
+  }
+  25% {
+    transform: rotate(70deg) translateX(7px) scale(0.75);
+  }
+  50% {
+    transform: rotate(180deg) translateX(6px) scale(0.9);
+  }
+  75% {
+    transform: rotate(290deg) translateX(8px) scale(1.15);
+  }
+  100% {
+    transform: rotate(360deg) translateX(8px) scale(1);
+  }
+}

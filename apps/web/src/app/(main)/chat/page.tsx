@@ -34,6 +34,7 @@ import {
   Sparkles,
   User as UserIcon,
 } from "lucide-react";
+import styles from "./thinking.module.css";
 import { MessageMarkdown } from "@/components/chat/message-markdown";
 import { CitationPanel, type CitationChunk } from "@/components/documents/document-preview";
 import { formatMessageTime } from "@/lib/utils";
@@ -65,7 +66,10 @@ import {
   buildWorkspaceToolResult,
   executeReadOnlyWorkspaceTool,
   isReadOnlyWorkspaceTool,
+  resolveSendSummaryEmailCall,
+  type SendSummaryEmailDraft,
 } from "@/lib/chat-workspace-tools";
+import { SendSummaryEmailDialog } from "@/components/chat/send-summary-email-dialog";
 import { useSpeechRecognition } from "@/lib/use-speech-recognition";
 import { joinTranscript, replaceLastVoiceSegment } from "@/lib/speech-transcript";
 import { isPermissionError, shouldShowDictationGuide } from "@/lib/os-dictation";
@@ -110,6 +114,11 @@ interface SyncConfirmationState {
   workspaceName?: string;
   documentCount?: number;
   syncing: boolean;
+}
+interface SendEmailDialogState {
+  token: number;
+  draft: SendSummaryEmailDraft;
+  sending: boolean;
 }
 const EXPORT_FORMATS = new Set<DesktopChatExportFormat>([
   "docx",
@@ -200,6 +209,7 @@ function ChatContent() {
   const isDesktop = useIsDesktop();
   const [toolSteps, setToolSteps] = useState<ToolStepEvent[]>([]);
   const [syncConfirmation, setSyncConfirmation] = useState<SyncConfirmationState | null>(null);
+  const [sendEmailDialog, setSendEmailDialog] = useState<SendEmailDialogState | null>(null);
   const [exportDialog, setExportDialog] = useState<ExportDialogState>({
     open: false,
     token: 0,
@@ -211,6 +221,10 @@ function ChatContent() {
   const pendingSyncConfirmation = useRef<{
     token: number;
     settle: (confirmed: boolean) => void;
+  } | null>(null);
+  const pendingSendEmail = useRef<{
+    token: number;
+    settle: (values: { to: string; subject: string; content: string } | null) => void;
   } | null>(null);
   const pendingExportTool = useRef<{
     token: number;
@@ -230,9 +244,12 @@ function ChatContent() {
     setActiveCitations(null);
     if (activeConversationId === streamConversationId.current) return;
     if (abortRequest.current && getDesktopBridge()) abortRequest.current.abort();
-    if (!pendingSyncConfirmation.current && !pendingExportTool.current) return;
+    if (!pendingSyncConfirmation.current && !pendingExportTool.current && !pendingSendEmail.current)
+      return;
     abortRequest.current?.abort();
     pendingSyncConfirmation.current?.settle(false);
+    pendingSendEmail.current?.settle(null);
+    setSendEmailDialog(null);
     const pending = pendingExportTool.current;
     if (pending) pending.settle(buildCancelledToolResult(pending.call));
   }, [activeConversationId]);
@@ -425,6 +442,7 @@ function ChatContent() {
     setLiveAnswer("");
     setToolSteps([]);
     setSyncConfirmation(null);
+    setSendEmailDialog(null);
     let resolvedConversationId = requestConversationId;
     let resolvedUserMessageId = editMessageId;
     try {
@@ -577,6 +595,55 @@ function ChatContent() {
       async function resolveClientToolCall(
         pendingCall: ClientToolCallEvent,
       ): Promise<ToolLoopMessage> {
+        // 邮件发送不依赖桌面 bridge：在 bridge 判空前处理。
+        if (pendingCall.name === "send_conversation_summary") {
+          let result: string;
+          try {
+            result = await resolveSendSummaryEmailCall(pendingCall, {
+              conversationId: resolvedConversationId ?? "",
+              triggerMessage: message,
+              confirm: (draft) =>
+                new Promise((resolve) => {
+                  const token = ++toolInteractionToken.current;
+                  const settle = (values: { to: string; subject: string; content: string } | null) => {
+                    if (pendingSendEmail.current?.token !== token) return;
+                    pendingSendEmail.current = null;
+                    abort.signal.removeEventListener("abort", onAbort);
+                    setSendEmailDialog((current) =>
+                      current?.token === token
+                        ? values
+                          ? { ...current, sending: true }
+                          : null
+                        : current,
+                    );
+                    resolve(values);
+                  };
+                  const onAbort = () => settle(null);
+                  pendingSendEmail.current = { token, settle };
+                  abort.signal.addEventListener("abort", onAbort, { once: true });
+                  setSendEmailDialog({ token, draft, sending: false });
+                  if (abort.signal.aborted) onAbort();
+                }),
+              send: async (input) => {
+                const res = await fetch("/api/email/send", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(input),
+                });
+                const data = await res.json().catch(() => null);
+                if (!res.ok) {
+                  throw new Error(data?.error?.description ?? t("发送失败，请稍后重试"));
+                }
+                return data;
+              },
+            });
+          } finally {
+            // 无论发送成功、失败还是请求被中止，都必须清掉弹窗，避免卡在"发送中"。
+            setSendEmailDialog(null);
+          }
+          return buildWorkspaceToolResult(pendingCall, JSON.parse(result));
+        }
+
         if (!bridge) throw new Error("本地工作空间工具仅在桌面客户端可用");
         if (isReadOnlyWorkspaceTool(pendingCall.name)) {
           const result = await executeReadOnlyWorkspaceTool(bridge, pendingCall);
@@ -1172,6 +1239,25 @@ function ChatContent() {
             exportDialog.toolCallId ? () => cancelExportTool(exportDialog.token) : undefined
           }
         />
+        <SendSummaryEmailDialog
+          open={sendEmailDialog !== null}
+          onOpenChange={(open) => {
+            if (!open) {
+              const pending = pendingSendEmail.current;
+              if (pending) pending.settle(null);
+              else setSendEmailDialog(null);
+            }
+          }}
+          toName={sendEmailDialog?.draft.toName}
+          toEmail={sendEmailDialog?.draft.toEmail}
+          subject={sendEmailDialog?.draft.subject ?? ""}
+          content={sendEmailDialog?.draft.content ?? ""}
+          sending={sendEmailDialog?.sending ?? false}
+          onSend={(values) => {
+            const pending = pendingSendEmail.current;
+            if (pending && sendEmailDialog) pending.settle(values);
+          }}
+        />
         <SystemDictationDialog
           open={dictationGuide !== null}
           onOpenChange={(open) => {
@@ -1273,7 +1359,7 @@ function MessageBubble({
       >
         <div
           className={cn(
-            "min-w-0 scroll-my-8 rounded-2xl text-sm leading-6 shadow-sm transition-shadow duration-500 motion-reduce:transition-none",
+            "min-w-0 max-w-full scroll-my-8 rounded-2xl text-sm leading-6 shadow-sm transition-shadow duration-500 motion-reduce:transition-none",
             highlightRevision !== undefined && "ring-2 ring-primary/60 shadow-lg shadow-primary/10",
             editing
               ? "w-full border border-border bg-card p-4 text-foreground"
@@ -1390,24 +1476,18 @@ function MessageBubble({
     </div>
   );
 }
-/** 消息气泡里的引用来源列表：点击后在右侧预览面板打开对应文档。 */
-/** 回答生成前显示多行骨架占位，并尊重减弱动效偏好。 */
 function ThinkingIndicator() {
   const { t } = useI18n();
   return (
-    <div
-      className="flex w-[min(24rem,55vw)] flex-col gap-3 py-2"
-      role="status"
-      aria-label={t("正在思考")}
-    >
-      <div aria-hidden="true" className="flex flex-col gap-3">
-        <Skeleton className="h-3 w-4/5" />
-        <Skeleton className="h-3 w-full" />
-        <Skeleton className="h-3 w-3/5" />
-      </div>
+    <div className={styles.orbit} role="status" aria-label={t("正在思考")}>
+      <span />
+      <span />
+      <span />
     </div>
   );
 }
+
+/** 消息气泡里的引用来源列表：点击后在右侧预览面板打开对应文档。 */
 function CitationPreview({
   citations,
   onSelect,

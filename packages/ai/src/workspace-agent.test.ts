@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AIMessage, AIMessageChunk, HumanMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
+import { AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import {
   WORKSPACE_TOOL_DEFINITIONS,
   parseToolLoopMessages,
   toLangChainMessages,
+  toOpenAIToolDefinitions,
   type ToolLoopMessage,
   type WorkspaceToolName,
 } from "./workspace-tools.ts";
@@ -82,9 +83,11 @@ const citation: RagCitation = {
 test("工作空间工具 schema 完整且限制导出格式、范围和正文长度", () => {
   assert.deepEqual(WORKSPACE_TOOL_DEFINITIONS.map((definition) => definition.name).sort(), [
     "export_workspace_document",
+    "find_team_user",
     "list_workspaces",
     "open_workspace_location",
     "search_knowledge_base",
+    "send_conversation_summary",
     "sync_documents",
   ]);
 
@@ -134,7 +137,8 @@ test("bindTools 收到 OpenAI 协议的工具定义（type=function 且函数字
     type: string;
     function: { name: string; description: string; parameters: Record<string, unknown> };
   }>;
-  assert.equal(tools.length, WORKSPACE_TOOL_DEFINITIONS.length);
+  assert.equal(tools.length, toOpenAIToolDefinitions().length);
+  assert.equal(tools.length, WORKSPACE_TOOL_DEFINITIONS.length - 2, "默认绑定不含邮件工具");
   for (const tool of tools) {
     assert.equal(tool.type, "function");
     assert.ok(tool.function.name, "工具名不能为空");
@@ -734,4 +738,184 @@ test("并行调用先完成云端与校验结果，暂停时只保留一个待�
   assert.deepEqual(toolResultIds, toolCallIds);
   assert.deepEqual(toolResultIds, ["c1", "c2", "c3"]);
   assert.equal(resumedEvents.at(-1)?.type, "done");
+});
+
+test("邮件工具默认不下发，includeEmailTools 开启后包含", () => {
+  const defaultNames = toOpenAIToolDefinitions().map((definition) => definition.function.name);
+  assert.ok(!defaultNames.includes("find_team_user" as WorkspaceToolName));
+  assert.ok(!defaultNames.includes("send_conversation_summary" as WorkspaceToolName));
+
+  const emailNames = toOpenAIToolDefinitions({ includeEmailTools: true }).map(
+    (definition) => definition.function.name,
+  );
+  assert.ok(emailNames.includes("find_team_user" as WorkspaceToolName));
+  assert.ok(emailNames.includes("send_conversation_summary" as WorkspaceToolName));
+});
+
+test("emailToolsEnabled 时系统消息包含强制工具调用规则（禁止 JSON 文本代替）", async () => {
+  const model = new FakeToolModel([[textChunk("完成")]]);
+  await collectEvents(
+    streamWorkspaceAgent({
+      model,
+      emailToolsEnabled: true,
+      history: [{ role: "user", content: "总结当前内容发送给张三" }],
+      searchKnowledge: async () => ({ context: "", citations: [] }),
+      findTeamUser: async () => [],
+    }),
+  );
+  const firstCall = model.calls.at(0) ?? [];
+  const systemMessage = firstCall.find((message) => message instanceof SystemMessage);
+  assert.ok(systemMessage, "应存在系统消息");
+  const content = String(systemMessage.content);
+  assert.match(content, /禁止/, "规则必须明确禁止用文本代替工具调用");
+  assert.match(content, /JSON/, "规则必须点名禁止输出 JSON 格式");
+  assert.match(content, /find_team_user/, "规则必须包含工具调用流程");
+});
+
+test("未开启 emailToolsEnabled 时系统消息不含邮件规则", async () => {
+  const model = new FakeToolModel([[textChunk("完成")]]);
+  await collectEvents(
+    streamWorkspaceAgent({
+      model,
+      history: [{ role: "user", content: "总结当前内容发送给张三" }],
+      searchKnowledge: async () => ({ context: "", citations: [] }),
+    }),
+  );
+  const firstCall = model.calls.at(0) ?? [];
+  const systemMessage = firstCall.find((message) => message instanceof SystemMessage);
+  assert.ok(systemMessage, "应存在系统消息");
+  assert.doesNotMatch(String(systemMessage.content), /find_team_user/);
+});
+
+test("历史与检索资料超长时裁剪 prompt：保留系统消息与最新用户消息", async () => {
+  const long = "长".repeat(1000);
+  const history = Array.from({ length: 12 }, (_, index) => ({
+    role: index % 2 === 0 ? "user" : "assistant",
+    content: long,
+  }));
+  const model = new FakeToolModel([[textChunk("完成")]]);
+  await collectEvents(
+    streamWorkspaceAgent({
+      model,
+      history,
+      userMessage: "总结当前内容发送给张三",
+      searchKnowledge: async () => ({ context: "资料".repeat(5000), citations: [] }),
+      emailToolsEnabled: true,
+      findTeamUser: async () => [],
+    }),
+  );
+  const firstCall = model.calls.at(0) ?? [];
+  assert.ok(firstCall[0] instanceof SystemMessage, "系统消息必须保留在首位");
+  const totalChars = firstCall.reduce((sum, message) => sum + String(message.content).length, 0);
+  assert.ok(totalChars <= 5200, `prompt 应裁剪到预算内，实际 ${totalChars} 字符`);
+  const lastMessage = firstCall.at(-1);
+  assert.ok(lastMessage instanceof HumanMessage, "最新的用户消息（含检索资料）必须保留");
+  assert.match(String(lastMessage.content), /总结当前内容发送给张三/);
+});
+
+test("未开启 emailToolsEnabled 时模型绑定的工具不含邮件工具", async () => {
+  const model = new FakeToolModel([[textChunk("完成")]]);
+  await collectEvents(
+    streamWorkspaceAgent({
+      model,
+      history: [{ role: "user", content: "总结当前内容发送给张三" }],
+      searchKnowledge: async () => ({ context: "", citations: [] }),
+    }),
+  );
+  const bound = model.boundTools as Array<{ function: { name: string } }>;
+  const names = bound.map((tool) => tool.function.name);
+  assert.ok(!names.includes("find_team_user"));
+  assert.ok(!names.includes("send_conversation_summary"));
+});
+
+test("emailToolsEnabled 时 find_team_user 在服务端执行并把结果喂回循环", async () => {
+  const model = new FakeToolModel([
+    [toolChunk("c1", "find_team_user", { query: "张三" })],
+    [textChunk("已找到")],
+  ]);
+  const queries: string[] = [];
+  const events = await collectEvents(
+    streamWorkspaceAgent({
+      model,
+      emailToolsEnabled: true,
+      history: [{ role: "user", content: "总结当前内容发送给张三" }],
+      searchKnowledge: async () => ({ context: "", citations: [] }),
+      findTeamUser: async (query) => {
+        queries.push(query);
+        return [{ id: "u1", name: "张三", email: "zhangsan@example.com" }];
+      },
+    }),
+  );
+
+  assert.deepEqual(queries, ["张三"]);
+  const steps = events.filter((event) => event.type === "tool_step");
+  assert.deepEqual(
+    steps.map((step) => (step.type === "tool_step" ? `${step.name}:${step.status}` : "")),
+    ["find_team_user:running", "find_team_user:done"],
+  );
+  assert.equal(steps.at(-1)?.type === "tool_step" ? steps.at(-1)?.summary : "", "匹配到 1 个用户");
+  assert.equal(events.at(-1)?.type, "done");
+
+  const lastMessages = model.calls.at(-1) ?? [];
+  const toolMessage = lastMessages.find((message) => message instanceof ToolMessage);
+  assert.ok(toolMessage, "查找结果应作为 tool 消息喂回模型");
+  assert.match(String(toolMessage.content), /zhangsan@example\.com/);
+});
+
+test("未启用邮件功能时幻觉 find_team_user 返回错误且回调不执行", async () => {
+  const model = new FakeToolModel([
+    [toolChunk("c1", "find_team_user", { query: "张三" })],
+    [textChunk("收到")],
+  ]);
+  let callbackCalled = false;
+  const events = await collectEvents(
+    streamWorkspaceAgent({
+      model,
+      // 未传 emailToolsEnabled：线上场景
+      history: [{ role: "user", content: "hi" }],
+      searchKnowledge: async () => ({ context: "", citations: [] }),
+      findTeamUser: async () => {
+        callbackCalled = true;
+        return [];
+      },
+    }),
+  );
+
+  assert.equal(callbackCalled, false, "禁用时回调不能执行");
+  assert.equal(events.some((event) => event.type === "client_tool_call"), false);
+  const lastMessages = model.calls.at(-1) ?? [];
+  const toolMessage = lastMessages.find((message) => message instanceof ToolMessage);
+  assert.ok(toolMessage, "应回传错误 ToolMessage");
+  const parsed = JSON.parse(String(toolMessage.content));
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.error, /未启用邮件功能/);
+  assert.equal(events.at(-1)?.type, "done");
+});
+
+test("未启用邮件功能时幻觉 send_conversation_summary 不挂起为客户端调用", async () => {
+  const model = new FakeToolModel([
+    [
+      toolChunk("c1", "send_conversation_summary", {
+        subject: "s",
+        content: "c",
+      }),
+    ],
+    [textChunk("收到")],
+  ]);
+  const events = await collectEvents(
+    streamWorkspaceAgent({
+      model,
+      history: [{ role: "user", content: "hi" }],
+      searchKnowledge: async () => ({ context: "", citations: [] }),
+    }),
+  );
+
+  assert.equal(events.some((event) => event.type === "client_tool_call"), false);
+  const lastMessages = model.calls.at(-1) ?? [];
+  const toolMessage = lastMessages.find((message) => message instanceof ToolMessage);
+  assert.ok(toolMessage);
+  const parsed = JSON.parse(String(toolMessage.content));
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.error, /未启用邮件功能/);
+  assert.equal(events.at(-1)?.type, "done");
 });

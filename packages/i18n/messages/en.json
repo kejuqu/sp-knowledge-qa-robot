@@ -516,5 +516,14 @@
   "m66e4b2fb247b": "Sync locally",
   "m4beebf7082c8": "Cancel sync",
   "m64f3ffdfd7e8": "All ready documents in the knowledge base will be synced to the workspace folder:",
-  "m5770e7bd3c23": "{p0} selected documents will be synced to the workspace folder:"
+  "m5770e7bd3c23": "{p0} selected documents will be synced to the workspace folder:",
+  "m1214d633a448": "Send",
+  "m529414cfe547": "Recipient",
+  "ma0d95bc304ff": "Body",
+  "mc1b894480de0": "Sending…",
+  "m97ed26a089ea": "Confirm Email",
+  "m9ffc380cc2b2": "Find team member",
+  "m1624876fe143": "Send summary email",
+  "m05073e8c6f85": "No matching user found. Please enter the recipient's email address.",
+  "m52655aa190b8": "Send to {p0}"
 }

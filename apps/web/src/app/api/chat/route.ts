@@ -2,6 +2,8 @@ import { getTenantUser } from "@/lib/tenant-user";
 import { NextResponse } from "next/server";
 import { result } from "@kqa/db";
 import { getSupabaseServerClient } from "@kqa/auth/next";
+import { hasLocalSmtp } from "@kqa/auth/mail";
+import { findTeamUsers } from "@/lib/find-team-users";
 import {
   createChatModel,
   describeError,
@@ -233,7 +235,7 @@ async function handleChatPost(request: Request) {
   const readable = new ReadableStream<Uint8Array>({
     async start(controller) {
       serverLogger.info(
-        `[chat] stream start conversationId=${convId} desktop=${isDesktop} resume=${isResume}`,
+        `[chat] stream start conversationId=${convId} desktop=${isDesktop} resume=${isResume} emailTools=${hasLocalSmtp()}`,
       );
       controller.enqueue(encoder.encode(metaLine));
       try {
@@ -243,6 +245,9 @@ async function handleChatPost(request: Request) {
             history: agentHistory,
             userMessage: agentUserMessage,
             turnMessages,
+            // 邮件工具仅本地环境（配置了 SMTP）下发；线上模型不可见。
+            emailToolsEnabled: hasLocalSmtp(),
+            findTeamUser: (query) => findTeamUsers(client, user.tenantId, query),
             searchKnowledge: async (query) => {
               const results = await searchDocumentVectors(
                 client,

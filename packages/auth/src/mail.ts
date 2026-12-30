@@ -13,6 +13,22 @@ export class MailError extends Error {
 export function hasLocalSmtp() {
   return !!process.env.SMTP_HOST;
 }
+
+/** Local SMTP transport from environment variables; shared by auth emails and chat summary emails. */
+export function createLocalSmtpTransport() {
+  if (!process.env.SMTP_HOST || !process.env.SMTP_FROM)
+    throw new MailError("请配置 SMTP_HOST 和 SMTP_FROM", 503);
+  return nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port: Number(process.env.SMTP_PORT ?? 587),
+    secure: process.env.SMTP_SECURE === "true",
+    ...(process.env.SMTP_USER
+      ? { auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } }
+      : {}),
+    connectionTimeout: 10_000,
+    socketTimeout: 15_000,
+  });
+}
 /** Local SMTP configuration only; no project-wide SMTP settings are changed. */
 export function sendLocalAuthEmail(input: {
   type: "recovery";
@@ -64,16 +80,7 @@ export async function sendLocalAuthEmail(input: {
   const url = new URL("/api/auth/confirm", process.env.AUTH_APP_URL ?? "http://auth.lvh.me:3001");
   url.searchParams.set("token_hash", generated.data.properties.hashed_token);
   url.searchParams.set("type", input.type);
-  const transport = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT ?? 587),
-    secure: process.env.SMTP_SECURE === "true",
-    ...(process.env.SMTP_USER
-      ? { auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } }
-      : {}),
-    connectionTimeout: 10_000,
-    socketTimeout: 15_000,
-  });
+  const transport = createLocalSmtpTransport();
   const subject =
     input.type === "invite"
       ? "团队知识库邀请"

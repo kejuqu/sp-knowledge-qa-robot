@@ -1,3 +1,5 @@
+// 只导入类型：@kqa/ai 根入口会连带 pdf-parse 等 Node-only 模块，
+// 本文件被客户端组件（chat/page.tsx）引用，任何值导入都会让 webpack 浏览器编译报 Can't resolve 'fs'。
 import type { ClientToolName, ToolLoopMessage } from "@kqa/ai";
 import type { DesktopChatExportFormat } from "../types/desktop";
 
@@ -27,12 +29,16 @@ export interface ChatExportRequestEvent {
   hasDraft?: boolean;
 }
 
-const WORKSPACE_TOOL_NAMES = new Set<string>([
+// 工具名白名单。注意：@kqa/ai 的 exports 未暴露浏览器安全的子路径，无法直接引用其常量，
+// 新增工具时必须手动同步（回归测试 readChatNdjsonStream accepts email tool names 会拦截漏配）。
+const KNOWN_TOOL_NAMES = new Set<string>([
   "search_knowledge_base",
   "list_workspaces",
   "sync_documents",
   "export_workspace_document",
   "open_workspace_location",
+  "find_team_user",
+  "send_conversation_summary",
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -40,7 +46,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isWorkspaceToolName(value: unknown): value is ClientToolName | "search_knowledge_base" {
-  return typeof value === "string" && WORKSPACE_TOOL_NAMES.has(value);
+  return typeof value === "string" && KNOWN_TOOL_NAMES.has(value);
 }
 
 function isToolLoopMessage(value: unknown): value is ToolLoopMessage {

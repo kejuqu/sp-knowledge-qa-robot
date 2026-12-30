@@ -5,10 +5,20 @@ export const CLIENT_TOOL_NAMES = [
   "sync_documents",
   "export_workspace_document",
   "open_workspace_location",
+  "send_conversation_summary",
 ] as const;
 
+/** 邮件相关工具：仅本地环境（配置了 SMTP）才下发给模型。 */
+export const EMAIL_TOOL_NAMES = ["find_team_user", "send_conversation_summary"] as const;
+
+export interface TeamUserMatch {
+  id: string;
+  name: string;
+  email: string;
+}
+
 export type ClientToolName = (typeof CLIENT_TOOL_NAMES)[number];
-export type WorkspaceToolName = ClientToolName | "search_knowledge_base";
+export type WorkspaceToolName = ClientToolName | "search_knowledge_base" | "find_team_user";
 
 export const WORKSPACE_TOOL_DEFINITIONS: ReadonlyArray<{
   name: WorkspaceToolName;
@@ -99,10 +109,49 @@ export const WORKSPACE_TOOL_DEFINITIONS: ReadonlyArray<{
       additionalProperties: false,
     },
   },
+  {
+    name: "find_team_user",
+    description:
+      "在当前团队内按姓名查找成员，返回匹配用户的 ID、姓名和邮箱。用户要求把对话总结发给某成员时先调用；无匹配或多人匹配时仍继续后续发送流程。",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "要查找的成员姓名或姓名片段" },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "send_conversation_summary",
+    description:
+      "把对话总结通过邮件发送给指定用户。由客户端执行：默认弹出确认框供用户核对或编辑收件人、主题和正文；仅当用户明确要求直接发送时才置 direct。",
+    parameters: {
+      type: "object",
+      properties: {
+        toName: { type: "string", description: "收件人姓名（展示用）" },
+        toEmail: { type: "string", description: "收件人邮箱；查不到用户时省略，由用户在确认框手填" },
+        subject: { type: "string", description: "邮件主题" },
+        content: {
+          type: "string",
+          maxLength: 30000,
+          description: "对话总结正文，最多 30000 字符",
+        },
+        direct: {
+          type: "boolean",
+          description: "仅在用户明确要求直接发送（如说“直接发送/不用确认”）时才为 true",
+        },
+      },
+      required: ["subject", "content"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 /** 转成 OpenAI 工具协议要求的 { type: "function", function: {...} } 结构。 */
-export function toOpenAIToolDefinitions(): Array<{
+export function toOpenAIToolDefinitions(options?: {
+  includeEmailTools?: boolean;
+}): Array<{
   type: "function";
   function: {
     name: WorkspaceToolName;
@@ -110,7 +159,10 @@ export function toOpenAIToolDefinitions(): Array<{
     parameters: Record<string, unknown>;
   };
 }> {
-  return WORKSPACE_TOOL_DEFINITIONS.map((definition) => ({
+  const emailNameSet = new Set<string>(EMAIL_TOOL_NAMES);
+  return WORKSPACE_TOOL_DEFINITIONS.filter(
+    (definition) => options?.includeEmailTools === true || !emailNameSet.has(definition.name),
+  ).map((definition) => ({
     type: "function",
     function: {
       name: definition.name,
@@ -130,7 +182,11 @@ export type ToolLoopMessage =
   | { role: "assistant"; content: string; toolCalls: ToolCallRecord[] }
   | { role: "tool"; toolCallId: string; name: WorkspaceToolName; content: string };
 
-const WORKSPACE_TOOL_NAME_SET = new Set<string>(["search_knowledge_base", ...CLIENT_TOOL_NAMES]);
+const WORKSPACE_TOOL_NAME_SET = new Set<string>([
+  "search_knowledge_base",
+  "find_team_user",
+  ...CLIENT_TOOL_NAMES,
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
